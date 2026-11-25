@@ -1,5 +1,8 @@
 @PACKAGE_INIT@
 
+# Kept before find_dependency: Eigen3's config sets PACKAGE_PREFIX_DIR to its own prefix.
+set(_mj_kdl_prefix "${PACKAGE_PREFIX_DIR}")
+
 include(CMakeFindDependencyMacro)
 
 find_dependency(Eigen3 NO_MODULE)
@@ -7,7 +10,7 @@ find_dependency(Eigen3 NO_MODULE)
 # A bundled fork is taken from this prefix only, never a system KDL of the same name.
 set(_mj_kdl_kdl_in_prefix @_MJ_KDL_KDL_IN_PREFIX@)
 if(_mj_kdl_kdl_in_prefix)
-  find_dependency(orocos_kdl PATHS "${PACKAGE_PREFIX_DIR}" NO_DEFAULT_PATH)
+  find_dependency(orocos_kdl PATHS "${_mj_kdl_prefix}" NO_DEFAULT_PATH)
 else()
   find_dependency(orocos_kdl)
 endif()
@@ -28,9 +31,9 @@ set(MJ_KDL_MUJOCO_VERSION "@MJ_KDL_MUJOCO_VERSION@")
 if(NOT TARGET mujoco::mujoco)
   add_library(mujoco::mujoco SHARED IMPORTED)
   set_target_properties(mujoco::mujoco PROPERTIES
-    IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/libmujoco.so.${MJ_KDL_MUJOCO_VERSION}"
+    IMPORTED_LOCATION "${_mj_kdl_prefix}/@CMAKE_INSTALL_LIBDIR@/libmujoco.so.${MJ_KDL_MUJOCO_VERSION}"
     IMPORTED_SONAME "libmujoco.so.${MJ_KDL_MUJOCO_VERSION}"
-    INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@")
+    INTERFACE_INCLUDE_DIRECTORIES "${_mj_kdl_prefix}/@CMAKE_INSTALL_INCLUDEDIR@")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/mj_kdl_wrapperTargets.cmake")
