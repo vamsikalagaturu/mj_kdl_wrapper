@@ -1,7 +1,17 @@
 set(MJ_KDL_VERSION "0.6.0")
 # Must match the tag mj_kdl_wrapper.repos checks out into third_party/mujoco.
-set(MJ_KDL_MUJOCO_VERSION "4.0.0")
+set(MJ_KDL_MUJOCO_VERSION "4.0.1")
 set(MJ_KDL_GOOGLETEST_GIT_TAG "v1.15.2")
+
+# MuJoCo's encoding (its VERSIONING.md): X * 1e6 + Y * 1e3 + Z.
+if(NOT MJ_KDL_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+  message(FATAL_ERROR "Invalid MJ_KDL_VERSION: ${MJ_KDL_VERSION}")
+endif()
+math(
+  EXPR
+  MJ_KDL_VERSION_HEADER
+  "${CMAKE_MATCH_1} * 1000000 + ${CMAKE_MATCH_2} * 1000 + ${CMAKE_MATCH_3}"
+)
 
 if(NOT MJ_KDL_MUJOCO_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
   message(FATAL_ERROR "Invalid MJ_KDL_MUJOCO_VERSION: ${MJ_KDL_MUJOCO_VERSION}")

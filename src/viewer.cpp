@@ -487,9 +487,9 @@ static void close_window(ViewerImpl *impl)
 /* Picture-in-picture views and screenshots, drawn by a renderer of their own. Studio's App draws
  * them with a second Render() of the window's renderer, and each mjrf_render frees the material
  * instances it did not use (MaterialManager::RemoveUnusedMaterials): the UI's, which the UI still
- * draws with, so Studio itself aborts on Picture-in-Picture in MuJoCo 4.0.0. A Filament context
- * of its own keeps these materials apart, and each view is a Render() of its own, since a render
- * reads back one target. */
+ * draws with, so Studio itself aborts on Picture-in-Picture (MuJoCo 4.0.0, 4.0.1). A Filament
+ * context of its own keeps these materials apart, and each view is a Render() of its own, since a
+ * render reads back one target. */
 struct OffscreenRenderer
 {
     std::unique_ptr<mujoco::Renderer>   renderer;

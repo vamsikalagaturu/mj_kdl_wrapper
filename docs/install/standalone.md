@@ -189,6 +189,7 @@ Each dependency has a default source, or can point at something you already have
 | To... | Set |
 |-------|-----|
 | Build a MuJoCo 4.0.0 checkout from elsewhere | `-DMJ_KDL_MUJOCO_DIR=~/src/mujoco` |
+| Build MuJoCo once for several build directories | `-DMJ_KDL_MUJOCO_BUILD_DIR=~/.cache/mj_kdl_wrapper/mujoco-build` in each |
 | Build the core only | `-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF` |
 | Build a KDL fork checkout from elsewhere | `-DMJ_KDL_OROCOS_KDL_DIR=~/src/orocos_kinematics_dynamics` |
 | Build a different KDL branch/tag | check it out in `third_party/orocos_kinematics_dynamics` |
@@ -298,7 +299,8 @@ Paths / sources:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `MJ_KDL_MUJOCO_DIR` | `third_party/mujoco` | MuJoCo source checkout (`vcs import < mj_kdl_wrapper.repos`), built into `build/mujoco`; ignored by a wheel build, which uses pip `mujoco-core` |
+| `MJ_KDL_MUJOCO_DIR` | `third_party/mujoco` | MuJoCo source checkout (`vcs import < mj_kdl_wrapper.repos`), built into `MJ_KDL_MUJOCO_BUILD_DIR`; ignored by a wheel build, which uses pip `mujoco-core` |
+| `MJ_KDL_MUJOCO_BUILD_DIR` | `build/mujoco` | Where MuJoCo is built; builds sharing one compile MuJoCo and Filament once (never two builds into it at the same time) |
 | `MJ_KDL_OROCOS_KDL_DIR` | `third_party/orocos_kinematics_dynamics` | Fork source checkout (`vcs import < mj_kdl_wrapper.repos`), built in place |
 | `MJ_KDL_OROCOS_KDL_INSTALL_DIR` | (empty) | Pre-installed Orocos KDL prefix to consume (skips building and bundling the fork) |
 | `MJ_KDL_OROCOS_KDL_FROM_PACKAGE` | `OFF` | Consume Orocos KDL via `find_package(orocos_kdl)` on `CMAKE_PREFIX_PATH`; skips building and bundling the fork |

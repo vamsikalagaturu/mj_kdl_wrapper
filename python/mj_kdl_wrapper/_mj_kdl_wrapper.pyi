@@ -556,6 +556,9 @@ __mujoco_version__: str
 def version() -> str:
     """The build's version: __version__, plus -dev+<commit>[.dirty] when not built from its tag."""
 
+def version_number() -> int:
+    """The library's version as X * 1000000 + Y * 1000 + Z (0.6.0 is 6000)."""
+
 def set_log_level(level: LogLevel) -> None:
     """Print wrapper messages at level and above; NONE prints nothing."""
 def get_log_level() -> LogLevel: ...

@@ -554,8 +554,12 @@ static Status add_cameras_to_spec(
         if (std::ranges::any_of(cs.pos, [](double v) { return std::isnan(v); })
             || std::isnan(cs.fovy))
             MJ_FAIL("camera '" << cs.name << "' leaves .pos or .fovy unset");
+        std::string name;
+        if (Status s = compose_name(prefixes, { cs.instance, cs.name, ElementKind::Camera }, &name);
+            !s)
+            return s;
         // The asset's own camera wins; re-adding its name would fail the compile.
-        if (mjs_findElement(spec, mjOBJ_CAMERA, cs.name.c_str())) continue;
+        if (mjs_findElement(spec, mjOBJ_CAMERA, name.c_str())) continue;
         mjsBody *anchor = wb;
         if (!cs.body.empty()) {
             std::string body;
@@ -570,7 +574,7 @@ static Status add_cameras_to_spec(
             continue;
         }
         mjsCamera *cam = mjs_addCamera(anchor, nullptr);
-        mjs_setString(mjs_getName(cam->element), cs.name.c_str());
+        mjs_setString(mjs_getName(cam->element), name.c_str());
         cam->pos[0] = cs.pos[0];
         cam->pos[1] = cs.pos[1];
         cam->pos[2] = cs.pos[2];
@@ -580,13 +584,15 @@ static Status add_cameras_to_spec(
     return {};
 }
 
-static void add_site_to_spec(mjSpec *spec, mjsBody *body, const SiteSpec &ss)
+// name is the site's scene name: in its instance's namespace when it has one.
+static void
+  add_site_to_spec(mjSpec *spec, mjsBody *body, const SiteSpec &ss, const std::string &name)
 {
     // The asset's own site wins; re-adding its name would fail the compile.
-    if (mjs_findElement(spec, mjOBJ_SITE, ss.name.c_str())) return;
+    if (mjs_findElement(spec, mjOBJ_SITE, name.c_str())) return;
 
     mjsSite *site = mjs_addSite(body, nullptr);
-    mjs_setString(mjs_getName(site->element), ss.name.c_str());
+    mjs_setString(mjs_getName(site->element), name.c_str());
     site->type    = mjGEOM_SPHERE;
     site->size[0] = ss.size;
     site->size[1] = ss.size;
@@ -608,16 +614,17 @@ static void add_ready_sites(
 {
     for (auto it = pending.begin(); it != pending.end();) {
         // An instance not attached yet has no prefix: its sites wait for it.
-        std::string name;
+        std::string body_name, name;
         mjsBody    *body = nullptr;
         if ((it->instance.empty() || prefixes.contains(it->instance))
-            && compose_name(prefixes, { it->instance, it->body, ElementKind::Body }, &name))
-            body = mjs_findBody(spec, name.c_str());
+            && compose_name(prefixes, { it->instance, it->body, ElementKind::Body }, &body_name)
+            && compose_name(prefixes, { it->instance, it->name, ElementKind::Site }, &name))
+            body = mjs_findBody(spec, body_name.c_str());
         if (!body) {
             ++it;
             continue;
         }
-        add_site_to_spec(spec, body, *it);
+        add_site_to_spec(spec, body, *it, name);
         it = pending.erase(it);
     }
 }
@@ -629,15 +636,16 @@ static void add_sites_to_spec(
 )
 {
     for (const auto &ss : sites) {
-        std::string name;
+        std::string body_name, name;
         mjsBody    *body = nullptr;
-        if (compose_name(prefixes, { ss.instance, ss.body, ElementKind::Body }, &name))
-            body = mjs_findBody(spec, name.c_str());
+        if (compose_name(prefixes, { ss.instance, ss.body, ElementKind::Body }, &body_name)
+            && compose_name(prefixes, { ss.instance, ss.name, ElementKind::Site }, &name))
+            body = mjs_findBody(spec, body_name.c_str());
         if (!body) {
             MJ_LOG_WARN("site '" << ss.name << "': no body '" << ss.body << "' in the scene");
             continue;
         }
-        add_site_to_spec(spec, body, ss);
+        add_site_to_spec(spec, body, ss, name);
     }
 }
 
@@ -2686,4 +2694,6 @@ std::vector<mjvGeom> overlay_geoms(const Env *env)
     const std::lock_guard<std::mutex> lock(env->_impl->overlay_mtx);
     return env->_impl->overlays;
 }
+
+int version_number() { return MJ_KDL_VERSION_HEADER; }
 } // namespace mj_kdl

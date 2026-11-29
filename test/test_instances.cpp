@@ -46,7 +46,12 @@ class InstancesTest : public testing::Test
         mark.instance = "gripper1";
         mark.body     = "base";
         mark.name     = "tool_mark";
-        scene.sites   = { mark };
+        mj_kdl::SiteSpec authored;
+        authored.instance = "gripper1";
+        authored.body     = "base";
+        authored.name     = "pinch";
+        authored.pos[0]   = 1.0;
+        scene.sites       = { mark, authored };
         mj_kdl::CameraSpec wrist;
         wrist.name     = "wrist_view";
         wrist.instance = "arm1";
@@ -122,12 +127,27 @@ TEST_F(InstancesTest, SitesAndCamerasLandOnAnInstancesBody)
     ASSERT_TRUE(
       mj_kdl::resolve(&env.resolver, { "arm1", "bracelet_link", ElementKind::Body }, &bracelet)
     );
-    const int site = mj_name2id(env.model, mjOBJ_SITE, "tool_mark");
-    ASSERT_GE(site, 0);
+    std::string mark, view;
+    int         site = -1, cam = -1;
+    ASSERT_TRUE(
+      mj_kdl::resolve(&env.resolver, { "gripper1", "tool_mark", ElementKind::Site }, &mark, &site)
+    );
     EXPECT_EQ(env.model->site_bodyid[site], mj_name2id(env.model, mjOBJ_BODY, base.c_str()));
-    const int cam = mj_name2id(env.model, mjOBJ_CAMERA, "wrist_view");
-    ASSERT_GE(cam, 0);
+    ASSERT_TRUE(
+      mj_kdl::resolve(&env.resolver, { "arm1", "wrist_view", ElementKind::Camera }, &view, &cam)
+    );
     EXPECT_EQ(env.model->cam_bodyid[cam], mj_name2id(env.model, mjOBJ_BODY, bracelet.c_str()));
+    EXPECT_EQ(mj_name2id(env.model, mjOBJ_SITE, "tool_mark"), -1);
+}
+
+TEST_F(InstancesTest, ASiteTheAssetAuthorsKeepsTheAssetsPlace)
+{
+    std::string pinch;
+    int         site = -1;
+    ASSERT_TRUE(
+      mj_kdl::resolve(&env.resolver, { "gripper1", "pinch", ElementKind::Site }, &pinch, &site)
+    );
+    EXPECT_NE(env.model->site_pos[3 * site], 1.0);
 }
 
 TEST_F(InstancesTest, EachModelsAuthoredOptionsAreAdopted)

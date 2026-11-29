@@ -3,7 +3,7 @@ requires = [
   "scikit-build-core>=1.1",
   "pybind11>=2.13",
   # The extension compiles against this package's headers and libmujoco.
-  "mujoco-core==4.0.0",
+  "mujoco-core==4.0.1",
 ]
 build-backend = "scikit_build_core.build"
 
@@ -31,7 +31,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-  "mujoco==4.0.0",
+  "mujoco==4.0.1",
 ]
 
 [project.urls]

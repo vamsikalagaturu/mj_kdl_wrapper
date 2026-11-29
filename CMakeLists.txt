@@ -28,6 +28,13 @@ set(
   CACHE PATH
   "MuJoCo source checkout"
 )
+# Builds that point here share one MuJoCo build, so the pinned MuJoCo and Filament compile once;
+# two builds must never run into it at the same time.
+set(
+  MJ_KDL_MUJOCO_BUILD_DIR "${CMAKE_BINARY_DIR}/mujoco"
+  CACHE PATH
+  "MuJoCo build directory"
+)
 
 # Only the secorolab fork is used; a system liborocos-kdl never is.
 set(
@@ -118,7 +125,7 @@ endif()
 
 # The source build supplies libmujoco to a C++ build, and the Filament and Studio archives to
 # both; a wheel takes only the archives and links them against the pip package's libmujoco,
-# the same 4.0.0 library, so a process never loads two.
+# the same 4.0.1 library, so a process never loads two.
 if(NOT DEFINED SKBUILD OR MJ_KDL_RENDER_ENABLED)
 if(NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
@@ -141,7 +148,7 @@ endif()
 # static Filament and Studio archives are imported below by the list python/mujoco/CMakeLists.txt
 # links them with.
 include(ExternalProject)
-set(_MJ_KDL_MUJOCO_BIN "${CMAKE_BINARY_DIR}/mujoco")
+set(_MJ_KDL_MUJOCO_BIN "${MJ_KDL_MUJOCO_BUILD_DIR}")
 set(_MJ_KDL_MUJOCO_ARCHIVE_DIR "${_MJ_KDL_MUJOCO_BIN}/lib")
 
 set(_mj_kdl_mujoco_targets)
@@ -356,6 +363,9 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp.tmp"
 configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp.tmp"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp" COPYONLY)
 
+configure_file(cmake/version.hpp.in
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mj_kdl_wrapper/version.hpp" @ONLY)
+
 # mj_kdl::version(), regenerated at every build so a commit since configuring shows in it.
 set(MJ_KDL_VERSION_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/version.cpp")
 add_custom_target(mj_kdl_build_version
@@ -376,6 +386,7 @@ add_dependencies(mj_kdl_wrapper mj_kdl_build_version)
 
 target_include_directories(mj_kdl_wrapper PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/include>
   $<INSTALL_INTERFACE:include>
 )
 
@@ -758,6 +769,7 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
         )
     endif()
     install(FILES include/mj_kdl_wrapper/mj_kdl_wrapper.hpp
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mj_kdl_wrapper/version.hpp"
       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper
     )
     foreach(_header render viewer camera_ros)

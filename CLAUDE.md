@@ -9,11 +9,11 @@
 
 ## Build
 
-- MuJoCo 4.0.0 is built from source in `third_party/mujoco` (`MJ_KDL_MUJOCO_DIR`) as an ExternalProject under `build/mujoco`: its CMake assumes it is the top-level project. Its static Filament and Studio archives are imported with the dependency list of upstream's `python/mujoco/CMakeLists.txt`.
+- MuJoCo 4.0.1 is built from source in `third_party/mujoco` (`MJ_KDL_MUJOCO_DIR`) as an ExternalProject under `build/mujoco`, or `MJ_KDL_MUJOCO_BUILD_DIR` to share one MuJoCo build between build directories (never two builds into it at once): its CMake assumes it is the top-level project. Its static Filament and Studio archives are imported with the dependency list of upstream's `python/mujoco/CMakeLists.txt`.
 - The release tarball is not used: it ships neither Filament nor the Studio libraries as libraries.
 - apt: `libeigen3-dev ffmpeg`, plus `libegl-dev` for render and `libx11-dev` (and the X/Wayland headers SDL2 uses) and `libfontconfig-dev` for the viewer; ffmpeg only for recording.
 - CMake builds the secorolab Orocos KDL fork from `third_party/orocos_kinematics_dynamics` (`MJ_KDL_OROCOS_KDL_DIR`); it never clones it; system `liborocos-kdl` is never used.
-- `vcs import < mj_kdl_wrapper.repos` (vcstool, pip or apt) checks out the fork (branch `vereshchagin-driver-weighting`) and MuJoCo (tag `4.0.0`).
+- `vcs import < mj_kdl_wrapper.repos` (vcstool, pip or apt) checks out the fork (branch `vereshchagin-driver-weighting`) and MuJoCo (tag `4.0.1`).
 - `cmake/Versions.cmake` holds `MJ_KDL_MUJOCO_VERSION`, which must match the `.repos` tag (CMake validates `mjVERSION_HEADER`), and googletest.
 - Filament and Studio's fonts are staged in `build/mujoco_assets` and installed to `<libdir>/mujoco_assets`, next to the render library that reads them (`register_asset_providers()` in `src/render.cpp`).
 - Always build with all flags and pass the tests before calling a task done:
@@ -52,16 +52,18 @@
 - Core: `include/mj_kdl_wrapper/mj_kdl_wrapper.hpp`, `src/mj_kdl_wrapper.cpp`. Render: `render.hpp`, `src/render.cpp`. Viewer: `viewer.hpp`, `src/viewer.cpp`, built on Studio's components (`studio/hal`, `studio/render`, `studio/ux`), never on `LaunchStudio`/`App`.
 - Key types (namespace `mj_kdl`):
   - `Status`: returned by every call that can fail on its input; `if (!s)` then `s.error`.
-  - `RobotSpec`: MJCF path, position, `quat` `[x, y, z, w]`, prefix, `CtrlModeSpec`s, `AttachmentSpec` chain; empty strings mean unset.
+  - `ModelInstance`: one MJCF composed straight into the scene under the namespace `<id>/` (never nested), mounted on `parent` (an `ElementRef` body, site or frame of an earlier instance; the worldbody when unset), pose, `CtrlModeSpec`s, `free`, contact exclusions.
+  - `ElementRef`: an element as its own MJCF names it -- instance id, authored name, `ElementKind`; an empty instance names a scene element (stage, `SceneObject`, `SiteSpec`, `RobotSpec`) by its scene name. `resolve()` gives the scene name through the `SceneResolver` `build_scene()` fills (`env.resolver`).
+  - `RobotSpec`: the older composition, kept: MJCF path, position, `quat` `[x, y, z, w]`, prefix, `CtrlModeSpec`s, `AttachmentSpec` chain; empty strings mean unset.
   - `AttachmentSpec`: attachment MJCF, attach body, pose, prefix, contact exclusions.
-  - `SceneSpec`: robots, objects (`SceneObject`, MJCF-backed included), timestep, gravity.
+  - `SceneSpec`: robots, objects (`SceneObject`, MJCF-backed included), sites (`SiteSpec`, named in the scene), cameras (`CameraSpec`), instances, timestep, gravity, stage.
   - `Env`: owns `mjModel*`/`mjData*`, registered `Robot`s, `env.scene`, the reset hook, overlay geoms and `env.hooks` (`EnvHooks` of the components following it); never copied or moved.
   - `Robot`: derives from `RobotPorts`; holds the KDL chain, joint names and limits, F/T sensors; MuJoCo index maps are private (`_impl`).
   - `SceneState` (`env.scene`): joints, free bodies, wrenches and actuators outside any `Robot`, bound with `bind_scene_*()`.
   - `Viewer` (viewer): owned by the caller; `open_viewer(&viewer, &env)` runs a window thread that draws a copy of the state `step()` publishes; its edits reach the Env inside `step()` (`EnvHooks::on_step`). Keys are ImGuiKey codes.
   - `VideoRecorder` (render): Filament offscreen rendering to MP4 (`record_frame()`) or a buffer (`render_rgb()`), on a thread of its own, from a state snapshot.
 - Conventions (units, frames, xyzw quaternions, F/T sign, what persists): `docs/conventions.md`.
-- Usage flow: `init_env()` -> `init_robot_from_mjcf()` -> optional `open_viewer()` -> loop `update()`, write ports, `step()`, `pace_realtime()` -> `reset()` -> `cleanup()`.
+- Usage flow: `init_env()` -> `init_robot_from_mjcf()` (by `ElementRef`, or by name and prefix) -> optional `open_viewer()` -> loop `update()`, write ports, `step()`, `pace_realtime()` -> `reset()` -> `cleanup()`.
 - The core is single-threaded: only the thread that steps an Env touches it; the viewer and recorders work from copies (overlay calls are the thread-safe exception).
 - `update(&env)`: reads `qpos`/`qvel`/`qfrc_actuator` into the measured ports and the F/T wrenches, writes the active mode's command to its actuators' `ctrl`, then samples and applies scene slots.
 - Each control mode is an actuator group toggled through `opt.disableactuator` (`docs/howto/torque_control.md`).
@@ -69,9 +71,9 @@
 - Reset by construction: each part's runtime state is one struct (`ForceTorqueReading`, `Scene*Reading`, `Scene*Command`) that `reset()` assigns afresh, via a `reset_part()` overload per part.
 - Exception: `RobotPorts` is rewritten in place by `seed_ports()`, because callers hold pointers into it; a new port field needs a line there.
 - New runtime state belongs in one of those structs.
-- `build_scene()` starts from the stage MJCF (`SceneSpec::stage`; the bundled `assets/stage/default.xml`, compiled into the core, when empty; an empty world when `use_stage` is false), merges MJCF through `mjSpec`, then injects objects, sites and cameras.
+- `build_scene()` starts from the stage MJCF (`SceneSpec::stage`; the bundled `assets/stage/default.xml`, compiled into the core, when empty; an empty world when `use_stage` is false), merges MJCF through `mjSpec` (objects, then robots, then instances in order), adds each site as soon as its body exists so a later instance can mount on it, then cameras.
 - `scene_add_object` / `scene_remove_object` rebuild the model and re-resolve robots and scene slots; the viewer and recorders follow through `EnvHooks::on_rebuild`.
-- Bundled `assets/` (the only models used): Gen3 with armature, 2F-85 (ctrl is the driver angle 0..0.82 rad; tool frame starts at `g_base_mount`), table, cabinet, mug, cube, towel (cloth flex, needs the discrete integrator), door latch, F/T sensor.
+- Bundled `assets/` (the only models used): Gen3 with armature, 2F-85 (ctrl is the driver angle 0..0.82 rad; the tool body is its root `base_mount`: `g_base_mount` with the `g_` attachment prefix), table, cabinet, mug, cube, towel (cloth flex, needs the discrete integrator), door latch, F/T sensor.
 - C++ examples and tests resolve them with `mj_kdl_examples::asset()` / `find_asset()` (`src/examples/example_paths.hpp`) from the source `assets/`; nothing is fetched.
 - `cmake --install` copies `assets/` and the two model licenses into `~/.cache/mj_kdl_wrapper/assets` (skipped for wheels); motion-spec's generated controllers read them there.
 
@@ -84,7 +86,12 @@
 
 - `MJ_KDL_VERSION` in `cmake/Versions.cmake` is the only version: `project(VERSION)`, the CMake package config, `mj_kdl_wrapper.pc` and `pyproject.toml` (scikit-build-core regex provider) read it.
 - `mj_kdl::version()` (Python `mjk.version()`, the viewer's Help menu) is generated at each build by `cmake/BuildVersion.cmake`: `X.Y.Z` from the `vX.Y.Z` tag or a source package, else `X.Y.Z-dev+<commit>[.dirty]`; `mj_kdl_wrapper.__version__` is always the package's `X.Y.Z`.
-- The CMake package matches within a minor version (`SameMinorVersion`): 0.x minors are breaking.
+- MuJoCo's semantics (its `VERSIONING.md`), `X.Y.Z`:
+  - `X`: breaking changes and/or significant new features; 1.0 is the first;
+  - `Y`: breaking changes, possibly new features;
+  - `Z`: new features or bug fixes, API- and ABI-compatible -- unlike MuJoCo, no ABI break, since `SameMinorVersion` lets a build pick up a new `Z` without recompiling.
+- The CMake package matches within `X.Y` (`SameMinorVersion`).
+- `MJ_KDL_VERSION_HEADER` (generated `mj_kdl_wrapper/version.hpp`, from `cmake/version.hpp.in`) is `X * 1000000 + Y * 1000 + Z`, MuJoCo's encoding; `mj_kdl::version_number()` (Python `mjk.version_number()`) returns the library's, so a mismatch shows headers and library from different releases.
 - `dev` always carries the next version, never the last released one.
 - Cutting `vX.Y.Z`:
   - check `MJ_KDL_VERSION` already reads `X.Y.Z`;

@@ -18,8 +18,10 @@ in C++ and Python.
 
 ## Features
 
-- **Scene builder** -- compose MJCF robots, grippers, objects and cameras into one MuJoCo
-  scene via `mjSpec`, with ordered attachment chains and relative placement.
+- **Scene composition** -- MJCF models (arms, grippers, mounts, mobile bases, objects) join one
+  MuJoCo scene via `mjSpec` as `ModelInstance`s, each in a namespace of its own and mounted on
+  another's body, site or frame; an `ElementRef` names an element as its own MJCF does, and
+  `resolve()` gives its scene name. Sites and cameras are added on top.
 - **KDL from the model** -- the KDL chain is built from the compiled MuJoCo model; several
   robots, each with its own chain, share one simulation.
 - **Control** -- POSITION / VELOCITY / TORQUE ports, each mode a group of MuJoCo actuators
@@ -34,7 +36,7 @@ in C++ and Python.
 
 ## Install
 
-Ubuntu/Debian, CMake >= 3.16, a C++20 compiler and, for Python, Python >= 3.12. MuJoCo 4.0.0
+Ubuntu/Debian, CMake >= 3.16, a C++20 compiler and, for Python, Python >= 3.12. MuJoCo 4.0.1
 and the secorolab Orocos KDL fork are built from source (`mj_kdl_wrapper.repos`); the system
 KDL is never used.
 
@@ -106,7 +108,7 @@ for programs that know neither.
 | Path | Description |
 |------|-------------|
 | `assets/kinova_gen3/gen3.xml` | Kinova Gen3; MuJoCo Menagerie's model plus a base_link/shoulder_link contact exclusion and Kinova's joint armature |
-| `assets/robotiq_2f85/2f85.xml` | Robotiq 2F-85; ctrl is the driver joint angle, 0 (open) to 0.82 rad (closed). Use `tool_body = "g_base_mount"` (with prefix `g_`): the mount carries mass too |
+| `assets/robotiq_2f85/2f85.xml` | Robotiq 2F-85; ctrl is the driver joint angle, 0 (open) to 0.82 rad (closed). The tool body is its root, `base_mount`, which carries mass too: `ElementRef{"<instance>", "base_mount"}`, or `g_base_mount` as a `RobotSpec` attachment with prefix `g_` |
 | `assets/ft_sensor.xml` | 6-axis force-torque sensor |
 | `assets/table.xml` | Table with an authored `table_top` site |
 | `assets/mug.xml`, `assets/mug_table.xml` | Mug (a gripper-held tool in the C++ tutorial) and a table-mounted mug |
@@ -116,7 +118,8 @@ for programs that know neither.
 | `assets/door_latch/door_latch.xml` | Latched cupboard door (not used by the examples or tests) |
 
 Any other MJCF, e.g. from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie),
-loads through `RobotSpec.path`; a model that brings its own floor needs `use_stage = false`.
+loads as a `ModelInstance` (or through `RobotSpec.path`); a model that brings its own floor needs
+`use_stage = false`.
 
 ## Examples and tests
 

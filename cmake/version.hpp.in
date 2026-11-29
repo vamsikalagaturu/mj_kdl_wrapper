@@ -1,0 +1,8 @@
+#pragma once
+
+/**
+ * @ingroup grp_env
+ * The version these headers belong to, as X * 1000000 + Y * 1000 + Z (0.6.0 is 6000); compare it
+ * with mj_kdl::version_number() to catch headers and a library from different releases.
+ */
+#define MJ_KDL_VERSION_HEADER @MJ_KDL_VERSION_HEADER@

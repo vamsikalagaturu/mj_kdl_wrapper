@@ -17,7 +17,7 @@ core library. As in C++, one `Env` owns the MuJoCo `mjModel`/`mjData` and its ro
 values come back through the upstream `PyKDL` module. The wheel also binds the C++ viewer
 and recorder: `mjk.Viewer` is the same MuJoCo Studio window as `mj_kdl::Viewer`, and
 `mjk.VideoRecorder` the same Filament recorder as `mj_kdl::VideoRecorder`. Python >= 3.12,
-`mujoco==4.0.0`.
+`mujoco==4.0.1`.
 
 The wheel bundles `PyKDL` as a top-level extension module built from the same
 Orocos KDL fork as the wrapper. `import PyKDL` works after installation, but
@@ -107,7 +107,9 @@ print(mjk.__mujoco_version__)
 
 `mjk.__version__` is the package version (`0.6.0`). `mjk.version()`, the C++
 `mj_kdl::version()`, is the build's: the same for a build of the `v0.6.0` tag, else
-`0.6.0-dev+<commit>`, with `.dirty` when tracked files had uncommitted changes. `mjk.__mujoco_version__` is the
+`0.6.0-dev+<commit>`, with `.dirty` when tracked files had uncommitted changes. `mjk.version_number()`,
+the C++ `mj_kdl::version_number()`, is the same release as an integer, `X * 1000000 + Y * 1000 + Z`
+(`6000`); C++ compares it with the headers' `MJ_KDL_VERSION_HEADER`. `mjk.__mujoco_version__` is the
 MuJoCo version the extension was built against.
 
 ## Init A KDL Chain

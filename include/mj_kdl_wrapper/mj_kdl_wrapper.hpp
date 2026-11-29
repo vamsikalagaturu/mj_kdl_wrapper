@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <mj_kdl_wrapper/version.hpp>
 #include <mujoco/mujoco.h>
 #include <kdl/chain.hpp>
 #include <kdl/frames.hpp>
@@ -98,6 +99,12 @@ struct Status
  * tracked files had uncommitted changes.
  */
 const char *version();
+
+/**
+ * @ingroup grp_env
+ * The library's MJ_KDL_VERSION_HEADER: the version it was built as, X * 1000000 + Y * 1000 + Z.
+ */
+int version_number();
 
 /**
  * @ingroup grp_types
@@ -348,14 +355,16 @@ struct SceneObject
 /**
  * @ingroup grp_types
  * A frame to mark on a body of the assembled scene, as a MuJoCo site.
- * Added after every robot and object, so `body` may name anything the assembled scene holds.
- * A site the asset already declares under this name is left alone.
+ * Added as soon as its body is in the scene, so a later ModelInstance can mount on it. With an
+ * instance, the site joins that instance's namespace, so ElementRef{instance, name} names it
+ * whether the asset authors it or the scene adds it; a site the asset already declares under
+ * this name is left alone.
  */
 struct SiteSpec
 {
     std::string instance; // the ModelInstance::id body is authored in; empty = a scene name
     std::string body;
-    std::string name;                             // unique within the scene
+    std::string name; // unique within the instance, or within the scene without one
     double      pos[3]  = { 0.0, 0.0, 0.0 };      // offset in the body frame [m]
     double      quat[4] = { 0.0, 0.0, 0.0, 1.0 }; // orientation in the body frame [x, y, z, w]
     double      size    = 0.005;                  // marker sphere radius [m]
@@ -364,9 +373,11 @@ struct SiteSpec
 
 /**
  * @ingroup grp_types
- * A named fixed camera to add to the world body of the scene.
- * After build_scene() the camera is accessible by name (mj_name2id(model, mjOBJ_CAMERA, name))
- * and can be activated on a Viewer with use_camera(), or on a VideoRecorder through vr.cam.
+ * A named fixed camera to add to the scene, on `body` or the world body. With an instance, the
+ * camera joins that instance's namespace, as a SiteSpec does, and a camera the asset already
+ * declares under this name is left alone. After build_scene() it resolves through
+ * ElementRef{instance, name, Camera} (the plain name without an instance) and can be activated
+ * on a Viewer with use_camera(), or on a VideoRecorder through vr.cam.
  *
  * pos and fovy start unset (NaN) and are required: build_scene() fails without them.
  */

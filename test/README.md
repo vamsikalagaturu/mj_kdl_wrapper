@@ -48,6 +48,7 @@ for exit code 0; the two that always open a window are left out.
 
 **Scene:** single Kinova GEN3 arm from the bundled `kinova_gen3/gen3.xml`.
 
+- **Version** -- `version_number()` equals the headers' `MJ_KDL_VERSION_HEADER`.
 - **BasicDOF**, **SimulationAdvance** -- 7 joints, the robot is registered; 100 steps advance
   time by 100 timesteps.
 - **ResetRestoresTheKeyframePose** -- `reset()` puts the joints on keyframe 0 and time at 0.
@@ -92,6 +93,12 @@ for exit code 0; the two that always open a window are left out.
   `quat` turns its authored site as expected.
 - **SceneObjectPrefix.NamesStayAsAuthoredUnlessAPrefixIsSet** -- the same asset twice needs
   distinct prefixes.
+
+### test_instances
+
+- **SitesAndCamerasLandOnAnInstancesBody**, **ASiteTheAssetAuthorsKeepsTheAssetsPlace** -- a
+  `SiteSpec` or `CameraSpec` with an instance joins that instance's namespace and resolves by
+  `ElementRef`; one naming a site the asset authors leaves the asset's site in place.
 
 ### test_mjcf_load
 

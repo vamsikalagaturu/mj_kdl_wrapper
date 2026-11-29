@@ -1028,6 +1028,11 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       &mj_kdl::version,
       "The build's version: __version__, plus -dev+<commit>[.dirty] when not built from its tag."
     );
+    m.def(
+      "version_number",
+      &mj_kdl::version_number,
+      "The library's version as X * 1000000 + Y * 1000 + Z (0.6.0 is 6000)."
+    );
     m.attr("__mujoco_version__") = mj_versionString();
 
     py::enum_<mj_kdl::LogLevel>(
@@ -1261,7 +1266,9 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "instance", &PySiteSpec::instance, "ModelInstance id the body is in; empty = a scene name."
       )
       .def_readwrite("body", &PySiteSpec::body, "Body to add the site to, by name.")
-      .def_readwrite("name", &PySiteSpec::name, "Site name, unique within the scene.")
+      .def_readwrite(
+        "name", &PySiteSpec::name, "Site name, in the instance's namespace when instance is set."
+      )
       .def_readwrite("pos", &PySiteSpec::pos, "Offset in the body frame, in meters.")
       .def_readwrite("quat", &PySiteSpec::quat, "Orientation in the body frame [x, y, z, w].")
       .def_readwrite("size", &PySiteSpec::size, "Marker sphere radius, in meters.")
@@ -1273,7 +1280,11 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       "Named camera on a body, or in the world when body is empty. pos and fovy are required."
     )
       .def(py::init<>())
-      .def_readwrite("name", &PyCameraSpec::name, "Camera name.")
+      .def_readwrite(
+        "name",
+        &PyCameraSpec::name,
+        "Camera name, in the instance's namespace when instance is set."
+      )
       .def_readwrite(
         "instance",
         &PyCameraSpec::instance,

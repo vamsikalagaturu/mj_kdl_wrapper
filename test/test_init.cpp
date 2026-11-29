@@ -23,7 +23,7 @@ static mj_kdl::SceneSpec arm_scene(const std::string &mjcf, const std::string &p
 {
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
-    sc.gravity  = {0.0, 0.0, -9.81};
+    sc.gravity   = { 0.0, 0.0, -9.81 };
     sc.use_stage = true;
     mj_kdl::RobotSpec r;
     r.path   = mjcf;
@@ -74,6 +74,11 @@ class InitTest : public testing::Test
         return -1;
     }
 };
+
+TEST(Version, LibraryMatchesTheHeaders)
+{
+    EXPECT_EQ(mj_kdl::version_number(), MJ_KDL_VERSION_HEADER);
+}
 
 TEST_F(InitTest, BasicDOF)
 {
@@ -377,7 +382,7 @@ TEST(SceneFloor, PlacedAtFloorZ)
 {
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
-    sc.gravity  = {0.0, 0.0, -9.81};
+    sc.gravity   = { 0.0, 0.0, -9.81 };
     sc.use_stage = true;
     sc.floor_z   = -0.72;
 
@@ -425,7 +430,7 @@ TEST(SceneSpecRequired, AnUnsetFieldFailsTheBuild)
     };
     mj_kdl::SceneSpec base;
     base.timestep  = 0.001;
-    base.gravity  = {0.0, 0.0, -9.81};
+    base.gravity   = { 0.0, 0.0, -9.81 };
     base.use_stage = false;
 
     mj_kdl::SceneObject cube = small_cube();
@@ -455,7 +460,7 @@ TEST(SceneSpecRequired, AnUnsetFieldFailsTheBuild)
 
     mj_kdl::SceneSpec no_timestep = base;
     no_timestep.timestep          = NAN;
-    no_timestep.gravity          = {0.0, 0.0, -9.81};
+    no_timestep.gravity           = { 0.0, 0.0, -9.81 };
     EXPECT_FALSE(builds(no_timestep));
 }
 
@@ -478,7 +483,7 @@ TEST(SceneObjectShapes, EllipsoidAndMeshTakeMuJoCoDefaultsAndAddNoMass)
 
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
-    sc.gravity  = {0.0, 0.0, -9.81};
+    sc.gravity   = { 0.0, 0.0, -9.81 };
     sc.use_stage = false;
 
     mj_kdl::SceneObject cube = small_cube();
@@ -533,7 +538,7 @@ TEST(SceneObjectShapes, IncompleteShapesFailTheBuild)
     const auto fails_naming = [](const mj_kdl::SceneObject &o) {
         mj_kdl::SceneSpec sc;
         sc.timestep      = 0.001;
-        sc.gravity      = {0.0, 0.0, -9.81};
+        sc.gravity       = { 0.0, 0.0, -9.81 };
         sc.use_stage     = false;
         sc.objects       = { o };
         mjModel       *m = nullptr;
