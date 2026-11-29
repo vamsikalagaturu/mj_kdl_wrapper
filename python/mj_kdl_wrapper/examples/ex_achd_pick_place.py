@@ -61,6 +61,7 @@ def build_env() -> tuple[mjk.Env, mjk.Robot]:
 
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = [table, cube]
     spec.robots = [robot_spec]
@@ -90,16 +91,16 @@ def smoothstep(value: float) -> float:
 class Achd:
     """ACHD qddot for a TCP target, priced by RNEA into the robot's torque command."""
 
-    def __init__(self, robot: mjk.Robot, gravity_z: float, dt: float):
+    def __init__(self, robot: mjk.Robot, gravity: kdl.Vector, dt: float):
         self.robot, self.dt = robot, dt
         # KDL solvers keep a reference to the chain, so it must outlive them.
         self.chain = chain = robot.kdl_chain()
         self.n, self.n_seg = robot.n_joints, chain.getNrOfSegments()
         self.fk = kdl.ChainFkSolverPos_recursive(chain)
         self.fk_vel = kdl.ChainFkSolverVel_recursive(chain)
-        root_acc = kdl.Twist(kdl.Vector(0.0, 0.0, -gravity_z), kdl.Vector.Zero())
+        root_acc = kdl.Twist(-gravity, kdl.Vector.Zero())
         self.achd = kdl.ChainHdSolver_Vereshchagin(chain, root_acc, 6)
-        self.rnea = kdl.ChainIdSolver_RNE(chain, kdl.Vector(0.0, 0.0, gravity_z))
+        self.rnea = kdl.ChainIdSolver_RNE(chain, gravity)
         self.alpha = kdl.Jacobian(6)
         for i in range(6):
             self.alpha[i, i] = 1.0
@@ -250,9 +251,9 @@ def main() -> int:
     try:
         robot.set_control_mode(mjk.CtrlMode.TORQUE)
         fingers = env.data.actuator("g_fingers_actuator")
-        gravity_z = env.spec.gravity_z
-        ctrl = Achd(robot, gravity_z, env.model.opt.timestep)
-        dyn = kdl.ChainDynParam(ctrl.chain, kdl.Vector(0.0, 0.0, gravity_z))
+        gravity = kdl.Vector(*env.spec.gravity)
+        ctrl = Achd(robot, gravity, env.model.opt.timestep)
+        dyn = kdl.ChainDynParam(ctrl.chain, gravity)
         home_tcp = kdl.Frame()
         ctrl.fk.JntToCart(jnt(HOME), home_tcp)
         phases = build_phases(robot, home_tcp)

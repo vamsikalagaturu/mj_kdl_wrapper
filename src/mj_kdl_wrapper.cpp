@@ -227,6 +227,50 @@ static Status resolve_parent(mjSpec *spec, const AttachTarget &t, mjsElement **o
     return {};
 }
 
+// How an error names a reference: as the caller wrote it, never as composed.
+static std::string describe(const ElementRef &ref)
+{
+    const std::string kind = mju_type2Str(static_cast<int>(ref.kind));
+    if (ref.instance.empty()) return "scene " + kind + " '" + ref.name + "'";
+    return "instance '" + ref.instance + "' " + kind + " '" + ref.name + "'";
+}
+
+static Status compose_name(
+  const std::map<std::string, std::string> &prefixes,
+  const ElementRef                         &ref,
+  std::string                              *out
+)
+{
+    if (ref.name.empty()) MJ_FAIL(describe(ref) << ": the reference names no element");
+    if (ref.instance.empty()) {
+        *out = ref.name;
+        return {};
+    }
+    const auto prefix = prefixes.find(ref.instance);
+    if (prefix == prefixes.end())
+        MJ_FAIL(describe(ref) << ": the scene has no instance '" << ref.instance << "'");
+    *out = prefix->second + ref.name;
+    return {};
+}
+
+// ref's composed name, checked against the scene spec still being built.
+static Status find_in_spec(
+  mjSpec                                   *spec,
+  const std::map<std::string, std::string> &prefixes,
+  const ElementRef                         &ref,
+  std::string                              *name
+)
+{
+    if (Status s = compose_name(prefixes, ref, name); !s) return s;
+    if (!mjs_findElement(spec, static_cast<mjtObj>(ref.kind), name->c_str())) {
+        MJ_FAIL(
+          describe(ref) << ": no " << mju_type2Str(static_cast<int>(ref.kind)) << " '" << *name
+                        << "' in the scene"
+        );
+    }
+    return {};
+}
+
 // Reorder a [x, y, z, w] quaternion into MuJoCo's [w, x, y, z].
 static void quat_xyzw_to_mj_quat(const double q[4], double out_quat[4])
 {
@@ -499,7 +543,11 @@ static Status add_objects_to_spec(mjSpec *spec, const std::vector<SceneObject> &
     return {};
 }
 
-static Status add_cameras_to_spec(mjSpec *spec, const std::vector<CameraSpec> &cameras)
+static Status add_cameras_to_spec(
+  mjSpec                                   *spec,
+  const std::vector<CameraSpec>            &cameras,
+  const std::map<std::string, std::string> &prefixes
+)
 {
     mjsBody *wb = world_body(spec);
     for (const auto &cs : cameras) {
@@ -508,7 +556,15 @@ static Status add_cameras_to_spec(mjSpec *spec, const std::vector<CameraSpec> &c
             MJ_FAIL("camera '" << cs.name << "' leaves .pos or .fovy unset");
         // The asset's own camera wins; re-adding its name would fail the compile.
         if (mjs_findElement(spec, mjOBJ_CAMERA, cs.name.c_str())) continue;
-        mjsBody *anchor = cs.body.empty() ? wb : mjs_findBody(spec, cs.body.c_str());
+        mjsBody *anchor = wb;
+        if (!cs.body.empty()) {
+            std::string body;
+            if (Status s =
+                  compose_name(prefixes, { cs.instance, cs.body, ElementKind::Body }, &body);
+                !s)
+                return s;
+            anchor = mjs_findBody(spec, body.c_str());
+        }
         if (!anchor) {
             MJ_LOG_WARN("camera '" << cs.name << "': no body '" << cs.body << "' in the scene");
             continue;
@@ -544,10 +600,19 @@ static void add_site_to_spec(mjSpec *spec, mjsBody *body, const SiteSpec &ss)
 
 /* Sites cannot all wait until the end: a robot may attach to one, and an attach target has to
  * exist before the attach. What no body carries yet stays pending for the next round. */
-static void add_ready_sites(mjSpec *spec, std::vector<SiteSpec> &pending)
+static void add_ready_sites(
+  mjSpec                                   *spec,
+  std::vector<SiteSpec>                    &pending,
+  const std::map<std::string, std::string> &prefixes
+)
 {
     for (auto it = pending.begin(); it != pending.end();) {
-        mjsBody *body = mjs_findBody(spec, it->body.c_str());
+        // An instance not attached yet has no prefix: its sites wait for it.
+        std::string name;
+        mjsBody    *body = nullptr;
+        if ((it->instance.empty() || prefixes.contains(it->instance))
+            && compose_name(prefixes, { it->instance, it->body, ElementKind::Body }, &name))
+            body = mjs_findBody(spec, name.c_str());
         if (!body) {
             ++it;
             continue;
@@ -557,10 +622,17 @@ static void add_ready_sites(mjSpec *spec, std::vector<SiteSpec> &pending)
     }
 }
 
-static void add_sites_to_spec(mjSpec *spec, const std::vector<SiteSpec> &sites)
+static void add_sites_to_spec(
+  mjSpec                                   *spec,
+  const std::vector<SiteSpec>              &sites,
+  const std::map<std::string, std::string> &prefixes
+)
 {
     for (const auto &ss : sites) {
-        mjsBody *body = mjs_findBody(spec, ss.body.c_str());
+        std::string name;
+        mjsBody    *body = nullptr;
+        if (compose_name(prefixes, { ss.instance, ss.body, ElementKind::Body }, &name))
+            body = mjs_findBody(spec, name.c_str());
         if (!body) {
             MJ_LOG_WARN("site '" << ss.name << "': no body '" << ss.body << "' in the scene");
             continue;
@@ -1022,15 +1094,18 @@ Status init_env(Env *env, const SceneSpec *spec)
 
     ResetHook on_reset = std::move(env->on_reset);
     cleanup(env);
-    env->on_reset = std::move(on_reset);
-    env->spec     = *spec;
-    mjModel *m    = nullptr;
-    mjData  *d    = nullptr;
-    if (Status built = build_scene(&m, &d, &env->spec); !built) return built;
+    env->on_reset   = std::move(on_reset);
+    env->spec       = *spec;
+    mjModel      *m = nullptr;
+    mjData       *d = nullptr;
+    SceneResolver resolver;
+    if (Status built = build_scene(&m, &d, &env->spec, &resolver); !built) return built;
     bool adopted = false;
     if (Status s = adopt_pair(env, &m, &d, &adopted); !s) return s;
     env->model          = m;
     env->data           = d;
+    env->resolver       = std::move(resolver);
+    env->resolver.model = m;
     env->_impl->adopted = adopted;
     env->scene          = SceneState{};
     env->scene.model    = env->model;
@@ -1054,6 +1129,7 @@ void cleanup(Env *env)
     env->model          = nullptr;
     env->data           = nullptr;
     env->scene          = SceneState{};
+    env->resolver       = SceneResolver{};
     forget_model(env);
     env->on_reset = nullptr;
 }
@@ -1216,7 +1292,8 @@ static Status apply_ctrl_modes(
     return {};
 }
 
-Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc)
+Status
+  build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc, SceneResolver *resolver)
 {
     if (!sc) MJ_FAIL("build_scene: null spec");
     if (!(sc->timestep > 0.0)) {
@@ -1225,9 +1302,14 @@ Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc)
           << sc->timestep << "); the field has no default, set it explicitly (suggested 0.001 s)"
         );
     }
+    if (std::ranges::any_of(sc->gravity, [](double v) { return std::isnan(v); })) {
+        MJ_FAIL("SceneSpec::gravity has no default; set the field in world axes, e.g. {0, 0, -9.81}"
+        );
+    }
     ensure_plugins_loaded();
     MJ_LOG_INFO(
       "build_scene: " << sc->robots.size() << " robot(s)" << ", objects=" << sc->objects.size()
+                      << ", instances=" << sc->instances.size()
     );
 
     MjSpecPtr scene = make_spec_ptr(nullptr);
@@ -1235,15 +1317,19 @@ Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc)
 
     scene->compiler.balanceinertia = true;
     scene->compiler.discardvisual  = false;
+    // Every attached model's authored options are adopted, conflicting ones fail the build
+    // (MuJoCo's attribute merging, doc/programming/modeledit.rst); the SceneSpec's fields are
+    // set after every attach, so they still override.
+    scene->compiler.conflict = mjCONFLICT_MERGE;
 
     // Objects before robots so a robot can attach to one; a child object follows its parent.
     if (Status s = add_objects_to_spec(scene.get(), sc->objects); !s) return s;
 
     // Sites land as their bodies arrive, so a later attach can name one -- see add_ready_sites.
-    std::vector<SiteSpec> pending_sites = sc->sites;
-    add_ready_sites(scene.get(), pending_sites);
+    std::map<std::string, std::string> prefixes;
+    std::vector<SiteSpec>              pending_sites = sc->sites;
+    add_ready_sites(scene.get(), pending_sites, prefixes);
 
-    bool first_arm      = true;
     int  disable_bits   = 0;
     char err[kMjErrBuf] = {};
     // Robots own mode groups by their index; attachments with modes take the owners after them.
@@ -1259,13 +1345,7 @@ Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc)
         // Before the attachments are merged in, so only the robot's own joints take modes.
         if (Status s = apply_ctrl_modes(arm.get(), rs.modes, ai, who, &disable_bits); !s) return s;
 
-        // The first arm's options, with the SceneSpec's fields on top.
-        if (first_arm) {
-            scene->option            = arm->option;
-            scene->option.timestep   = sc->timestep;
-            scene->option.gravity[2] = sc->gravity_z;
-            first_arm                = false;
-        }
+        arm->compiler.conflict = mjCONFLICT_MERGE;
 
         for (size_t k = 0; k < rs.attachments.size(); ++k) {
             const AttachmentSpec &att     = rs.attachments[k];
@@ -1282,14 +1362,91 @@ Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc)
               attach_child(scene.get(), rs.attach_to, rs.pos, rs.quat, arm_root, rs.prefix);
             !s)
             return s;
-        add_ready_sites(scene.get(), pending_sites);
+        add_ready_sites(scene.get(), pending_sites, prefixes);
         // arm (deep-copied into scene) is freed by MjSpecPtr at scope exit.
     }
 
-    if (first_arm) {
-        scene->option.timestep   = sc->timestep;
-        scene->option.gravity[2] = sc->gravity_z;
+    // Each straight into the scene, never nested, so a composed name is one prefix deep.
+    for (size_t k = 0; k < sc->instances.size(); ++k) {
+        const ModelInstance &mi  = sc->instances[k];
+        const std::string    who = "instances[" + std::to_string(k) + "] '" + mi.id + "'";
+        if (mi.id.empty() || mi.id.find('/') != std::string::npos)
+            MJ_FAIL(who << ": the id must be non-empty and free of '/'");
+        if (prefixes.contains(mi.id)) MJ_FAIL(who << ": an earlier instance has the same id");
+        if (mi.mjcf_path.empty()) MJ_FAIL(who << ": mjcf_path is empty");
+        if (mi.free && mi.parent)
+            MJ_FAIL(
+              who << ": free needs the worldbody as parent (MuJoCo: a freejoint's body is a "
+                     "child of the world)"
+            );
+        MJ_LOG_INFO("instance '" << mi.id << "': '" << mi.mjcf_path << "'");
+
+        MjSpecPtr inst =
+          make_spec_ptr(mj_parseXML(mi.mjcf_path.c_str(), nullptr, err, sizeof(err)));
+        if (!inst) MJ_FAIL(who << ": mj_parseXML failed for '" << mi.mjcf_path << "': " << err);
+        absolutize_asset_files(inst.get());
+        const int owner = mi.modes.empty() ? -1 : next_owner++;
+        if (Status s = apply_ctrl_modes(inst.get(), mi.modes, owner, who, &disable_bits); !s)
+            return s;
+
+        mjsBody *root = first_root_body(inst.get());
+        if (!root) MJ_FAIL(who << ": no root body found in '" << mi.mjcf_path << "'");
+        // Added before the attach, so the prefix reaches it like any authored joint.
+        if (mi.free && !mjs_firstChild(root, mjOBJ_JOINT, 0)) {
+            mjsJoint *fj = mjs_addJoint(root, nullptr);
+            mjs_setName(fj->element, "free");
+            fj->type = mjJNT_FREE;
+        }
+
+        AttachTarget target;
+        if (mi.parent) {
+            const ElementRef &parent = *mi.parent;
+            if (!parent.instance.empty() && !prefixes.contains(parent.instance)) {
+                MJ_FAIL(
+                  who << ": parent " << describe(parent) << " is in no instance declared before it"
+                );
+            }
+            switch (parent.kind) {
+            case ElementKind::Body:
+                target.kind = AttachKind::Body;
+                break;
+            case ElementKind::Site:
+                target.kind = AttachKind::Site;
+                break;
+            case ElementKind::Frame:
+                target.kind = AttachKind::Frame;
+                break;
+            default:
+                MJ_FAIL(who << ": parent " << describe(parent) << " is not a body, site or frame");
+            }
+            if (Status s = find_in_spec(scene.get(), prefixes, parent, &target.name); !s) return s;
+        }
+        const std::string prefix = mi.id + "/";
+        if (Status s = attach_child(scene.get(), target, mi.pos, mi.quat, root, prefix); !s)
+            return s;
+        prefixes.emplace(mi.id, prefix);
+        add_ready_sites(scene.get(), pending_sites, prefixes);
     }
+    // After every instance, so a pair may name a body of a later one.
+    for (const ModelInstance &mi : sc->instances) {
+        for (const auto &[ref1, ref2] : mi.contact_exclusions) {
+            if (ref1.kind != ElementKind::Body || ref2.kind != ElementKind::Body) {
+                MJ_FAIL(
+                  "instance '" << mi.id << "': contact exclusion " << describe(ref1) << " - "
+                               << describe(ref2) << " does not pair two bodies"
+                );
+            }
+            std::string body1, body2;
+            if (Status s = find_in_spec(scene.get(), prefixes, ref1, &body1); !s) return s;
+            if (Status s = find_in_spec(scene.get(), prefixes, ref2, &body2); !s) return s;
+            mjsExclude *exc = mjs_addExclude(scene.get());
+            mjs_setString(exc->bodyname1, body1.c_str());
+            mjs_setString(exc->bodyname2, body2.c_str());
+        }
+    }
+
+    scene->option.timestep = sc->timestep;
+    std::ranges::copy(sc->gravity, scene->option.gravity);
     // Every robot starts in its native mode: its other mode groups are off.
     scene->option.disableactuator |= disable_bits;
     // Set only: a scene MJCF that enables it keeps it (doc/computation/speculative.rst).
@@ -1327,12 +1484,49 @@ Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *sc)
         break;
     }
 
-    if (Status s = add_cameras_to_spec(scene.get(), sc->cameras); !s) return s;
+    if (Status s = add_cameras_to_spec(scene.get(), sc->cameras, prefixes); !s) return s;
     // Whatever is still pending: a site whose body no robot or object ever brought in, reported
     // here rather than dropped in silence.
-    if (!pending_sites.empty()) add_sites_to_spec(scene.get(), pending_sites);
+    if (!pending_sites.empty()) add_sites_to_spec(scene.get(), pending_sites, prefixes);
     // compile_and_make_data takes ownership of the raw spec and always deletes it.
-    return compile_and_make_data(scene.release(), out_model, out_data);
+    if (Status s = compile_and_make_data(scene.release(), out_model, out_data); !s) return s;
+    if (resolver) *resolver = SceneResolver{ *out_model, std::move(prefixes) };
+    return {};
+}
+
+static constexpr std::array kCompiledKinds = { ElementKind::Body,   ElementKind::Joint,
+                                               ElementKind::Geom,   ElementKind::Site,
+                                               ElementKind::Camera, ElementKind::Actuator,
+                                               ElementKind::Sensor };
+
+Status resolve(const SceneResolver *resolver, const ElementRef &ref, std::string *name, int *id)
+{
+    if (!resolver || !resolver->model || !name) MJ_FAIL("resolve: null resolver, model or name");
+    if (ref.kind == ElementKind::Frame) {
+        MJ_FAIL(
+          describe(ref) << ": MuJoCo compiles frames away; a Frame reference only names the parent "
+                           "a ModelInstance mounts on"
+        );
+    }
+    std::string composed;
+    if (Status s = compose_name(resolver->prefixes, ref, &composed); !s) return s;
+    const mjModel *m     = resolver->model;
+    const int      found = mj_name2id(m, static_cast<int>(ref.kind), composed.c_str());
+    if (found < 0) {
+        const char *kind = mju_type2Str(static_cast<int>(ref.kind));
+        for (ElementKind other : kCompiledKinds) {
+            const int type = static_cast<int>(other);
+            if (mj_name2id(m, type, composed.c_str()) < 0) continue;
+            MJ_FAIL(
+              describe(ref) << ": '" << composed << "' is a " << mju_type2Str(type) << ", not a "
+                            << kind
+            );
+        }
+        MJ_FAIL(describe(ref) << ": no " << kind << " '" << composed << "' in the model");
+    }
+    *name = std::move(composed);
+    if (id) *id = found;
+    return {};
 }
 
 static bool rebind_scene(Env *env);
@@ -1427,6 +1621,8 @@ static Status swap_scene(Env *env, mjModel *m, mjData *d)
     env->model             = m;
     env->data              = d;
     env->_impl->adopted    = adopted;
+    // Rebuilds keep SceneSpec::instances, so only the model changes.
+    env->resolver.model = m;
     forget_model(env);
     rebind_robots(env, &rebinds);
     // After the mode switches, which seed ctrl from the joints: the commands as they were.
@@ -1793,6 +1989,108 @@ Status init_robot_from_chain(
         return s;
     take_robot(r, &built, env);
     return {};
+}
+
+// ref through env->resolver, as the kind the role it fills takes.
+static Status resolve_role(
+  const Env        *env,
+  const ElementRef &ref,
+  ElementKind       kind,
+  const char       *role,
+  std::string      *name
+)
+{
+    if (ref.kind != kind) {
+        MJ_FAIL(
+          role << " " << describe(ref) << ": " << role << " takes a "
+               << mju_type2Str(static_cast<int>(kind)) << " reference"
+        );
+    }
+    return resolve(&env->resolver, ref, name);
+}
+
+// tool as the composed names the name-based calls take, with an empty prefix.
+static Status name_tool(const Env *env, const ToolFrameRef &tool, ToolFrameSpec *out)
+{
+    out->tcp_frame        = tool.tcp_frame;
+    out->tcp_identity_tol = tool.tcp_identity_tol;
+    if (tool.tool_body) {
+        if (Status s =
+              resolve_role(env, *tool.tool_body, ElementKind::Body, "tool_body", &out->tool_body);
+            !s)
+            return s;
+    }
+    if (tool.tcp_site) {
+        if (Status s =
+              resolve_role(env, *tool.tcp_site, ElementKind::Site, "tcp_site", &out->tcp_site);
+            !s)
+            return s;
+    }
+    for (const ForceTorqueSensorRef &ft : tool.ft_sensors) {
+        ForceTorqueSensorSpec spec;
+        spec.name = ft.name;
+        if (Status s = resolve_role(
+              env, ft.force_sensor, ElementKind::Sensor, "force_sensor", &spec.force_sensor
+            );
+            !s)
+            return s;
+        if (Status s = resolve_role(
+              env, ft.torque_sensor, ElementKind::Sensor, "torque_sensor", &spec.torque_sensor
+            );
+            !s)
+            return s;
+        if (ft.frame_site) {
+            if (Status s = resolve_role(
+                  env, *ft.frame_site, ElementKind::Site, "frame_site", &spec.frame_site
+                );
+                !s)
+                return s;
+        }
+        out->ft_sensors.push_back(std::move(spec));
+    }
+    return {};
+}
+
+Status init_robot_from_mjcf(
+  Robot              *r,
+  Env                *env,
+  const ElementRef   &base_body,
+  const ElementRef   &tip_body,
+  const ToolFrameRef *tool
+)
+{
+    if (!r || !env || !env->model) MJ_FAIL("init_robot_from_mjcf: null robot or empty env");
+    std::string base, tip;
+    if (Status s = resolve_role(env, base_body, ElementKind::Body, "base_body", &base); !s)
+        return s;
+    if (Status s = resolve_role(env, tip_body, ElementKind::Body, "tip_body", &tip); !s) return s;
+    ToolFrameSpec named;
+    if (tool) {
+        if (Status s = name_tool(env, *tool, &named); !s) return s;
+    }
+    return init_robot_from_mjcf(r, env, base.c_str(), tip.c_str(), "", tool ? &named : nullptr);
+}
+
+Status init_robot_from_chain(
+  Robot                         *r,
+  Env                           *env,
+  const KDL::Chain              &chain,
+  const std::vector<ElementRef> &joints,
+  const ToolFrameRef            *tool
+)
+{
+    if (!r || !env || !env->model) MJ_FAIL("init_robot_from_chain: null robot or empty env");
+    std::vector<std::string> joint_names(joints.size());
+    for (size_t j = 0; j < joints.size(); ++j) {
+        if (Status s = resolve_role(env, joints[j], ElementKind::Joint, "joint", &joint_names[j]);
+            !s)
+            return s;
+    }
+    ToolFrameSpec named;
+    if (tool) {
+        if (Status s = name_tool(env, *tool, &named); !s) return s;
+    }
+    return init_robot_from_chain(r, env, chain, joint_names, "", tool ? &named : nullptr);
 }
 
 std::vector<double> joint_force_limits(const Robot *r, double fallback)

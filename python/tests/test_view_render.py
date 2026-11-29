@@ -10,6 +10,7 @@ import mj_kdl_wrapper as mjk
 def _env() -> mjk.Env:
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     robot_spec = mjk.RobotSpec()
     robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")

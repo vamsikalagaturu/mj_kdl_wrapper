@@ -160,7 +160,7 @@ int main(int argc, char *argv[])
         );
         cubes.push_back(mj_kdl::bind_scene_free_body(&env.scene, (pre + "cube").c_str()));
         if (!arms.back().gripper || !cubes.back()) return 1;
-        ctl.emplace_back(robots[a], scene.gravity_z);
+        ctl.emplace_back(robots[a], KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
         const int base = mj_name2id(env.model, mjOBJ_BODY, (pre + "base_link").c_str());
         roots[a]       = env.model->body_rootid[base];
     }

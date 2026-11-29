@@ -36,6 +36,7 @@ class DualArmTest : public testing::Test
         // arm1 at x = -0.5 m facing +X; arm2 at x = +0.5 m turned 180 deg about Z, prefixed "r2_".
         mj_kdl::SceneSpec scene;
         scene.timestep  = 0.001;
+        scene.gravity  = {0.0, 0.0, -9.81};
         scene.use_stage = true;
         mj_kdl::RobotSpec left, right;
         left.path     = mjcf;

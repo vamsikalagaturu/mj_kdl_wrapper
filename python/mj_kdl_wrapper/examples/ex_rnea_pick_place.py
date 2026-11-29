@@ -125,6 +125,7 @@ def build_env() -> tuple[mjk.Env, list[mjk.Robot]]:
 
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.robots = robot_specs
     spec.objects = [
@@ -290,7 +291,7 @@ def main() -> int:
     try:
         print(f"cameras: {' '.join(env.model.camera(i).name for i in range(env.model.ncam))}")
         fingers = [env.data.actuator(p + "g_fingers_actuator") for p in PREFIXES]
-        gravity_vec = kdl.Vector(0.0, 0.0, env.spec.gravity_z)
+        gravity_vec = kdl.Vector(*env.spec.gravity)
         solvers, dyns = [], []
         for robot in robots:
             robot.set_control_mode(mjk.CtrlMode.TORQUE)

@@ -28,6 +28,7 @@ def _cube() -> mjk.SceneObject:
 def _spec(objects) -> mjk.SceneSpec:
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = objects
     return spec
@@ -95,6 +96,7 @@ def test_camera_without_a_required_field_is_refused(field):
 def test_robotless_scene_applies_timestep():
     spec = mjk.SceneSpec()
     spec.timestep = 0.004
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = [_cube()]
     env = mjk.Env.build(spec)  # no robots
@@ -113,6 +115,7 @@ def test_mesh_scene_object_builds_and_moves():
     obj.fixed = True
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = [obj]
     env = mjk.Env.build(spec)
@@ -148,6 +151,7 @@ def test_mesh_scene_object_applies_quat():
     obj.fixed = True
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = False
     spec.objects = [obj]
     env = mjk.Env.build(spec)

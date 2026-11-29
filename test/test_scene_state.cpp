@@ -54,6 +54,7 @@ class SceneStateTest : public testing::Test
         }
 
         spec_.timestep  = 0.001;
+        spec_.gravity  = {0.0, 0.0, -9.81};
         spec_.use_stage = true;
         mj_kdl::RobotSpec rs;
         rs.path = mjcf;

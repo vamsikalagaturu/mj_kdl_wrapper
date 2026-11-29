@@ -55,6 +55,7 @@ int main(int argc, char *argv[])
 
     mj_kdl::SceneSpec scene = ex::scene_spec();
     scene.timestep          = kTimestep;
+    scene.gravity          = {0.0, 0.0, -9.81};
     scene.integrator        = mj_kdl::Integrator::Discrete;
     scene.solver            = mj_kdl::Solver::Newton;
     scene.robots.push_back(robot_spec);
@@ -92,7 +93,7 @@ int main(int argc, char *argv[])
         }
     }
 
-    ex::RneaArm ctl(robot, scene.gravity_z);
+    ex::RneaArm ctl(robot, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
     bool        restart = false;
     env.on_reset        = [&](mj_kdl::ResetContext *ctx) {
         mj_kdl::set_joint_pos(&robot, home);

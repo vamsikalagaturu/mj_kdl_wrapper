@@ -183,7 +183,7 @@ struct RneaController
 {
     RneaController(Scene &scene, const KDL::JntArray &q_posture)
       : s(scene), fk(s.robot.chain), jac_solver(s.robot.chain), ik_acc(s.robot.chain),
-        rnea(s.robot.chain, KDL::Vector(0.0, 0.0, s.spec.gravity_z)), posture(q_posture),
+        rnea(s.robot.chain, KDL::Vector(s.spec.gravity[0], s.spec.gravity[1], s.spec.gravity[2])), posture(q_posture),
         q(s.robot.n_joints), qd(s.robot.n_joints), qdd(s.robot.n_joints), z(s.robot.n_joints),
         tau(s.robot.n_joints), jac(s.robot.n_joints),
         f_ext(s.robot.chain.getNrOfSegments(), KDL::Wrench::Zero())

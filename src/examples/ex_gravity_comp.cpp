@@ -38,7 +38,7 @@ int main(int argc, char *argv[])
 
     const unsigned                  n = robot.chain.getNrOfJoints();
     KDL::ChainFkSolverPos_recursive fk(robot.chain);
-    KDL::ChainDynParam              dyn(robot.chain, KDL::Vector(0.0, 0.0, sc.gravity_z));
+    KDL::ChainDynParam              dyn(robot.chain, KDL::Vector(sc.gravity[0], sc.gravity[1], sc.gravity[2]));
     const KDL::JntArray             q_home = ex::home_q(n);
 
     env.on_reset = [&](mj_kdl::ResetContext *) {

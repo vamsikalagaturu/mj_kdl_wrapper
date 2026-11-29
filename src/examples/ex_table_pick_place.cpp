@@ -90,7 +90,7 @@ int main(int argc, char *argv[])
     ex::PickPlaceWaypoints wp;
     if (!ex::solve_pick_place(robot, wp)) return 1;
     const unsigned                  n = robot.chain.getNrOfJoints();
-    KDL::ChainDynParam              dyn(robot.chain, KDL::Vector(0.0, 0.0, scene.gravity_z));
+    KDL::ChainDynParam              dyn(robot.chain, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
     KDL::ChainFkSolverPos_recursive fk(robot.chain);
     KDL::ChainJntToJacSolver        jac_solver(robot.chain);
     KDL::Jacobian                   jac(n), jac_push(n);

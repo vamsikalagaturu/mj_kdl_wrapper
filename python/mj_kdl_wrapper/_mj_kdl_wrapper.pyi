@@ -37,6 +37,26 @@ class AttachKind(_Enum):
     Frame: ClassVar[AttachKind]
 
 
+class ElementKind(_Enum):
+    Body: ClassVar[ElementKind]
+    Joint: ClassVar[ElementKind]
+    Geom: ClassVar[ElementKind]
+    Site: ClassVar[ElementKind]
+    Camera: ClassVar[ElementKind]
+    Actuator: ClassVar[ElementKind]
+    Sensor: ClassVar[ElementKind]
+    Frame: ClassVar[ElementKind]
+
+
+class ElementRef:
+    """An element as its own MJCF authors it: instance id, authored name, kind. An empty
+    instance names a scene element outside every instance by its scene name."""
+    instance: str
+    name: str
+    kind: ElementKind
+    def __init__(self, instance: str, name: str, kind: ElementKind = ElementKind.Body) -> None: ...
+
+
 class Shape(_Enum):
     Unspecified: ClassVar[Shape]
     BOX: ClassVar[Shape]
@@ -118,6 +138,24 @@ class RobotSpec:
     def __init__(self) -> None: ...
 
 
+class ModelInstance:
+    """One MJCF model composed straight into the scene, its elements in the namespace of its id;
+    Env.resolve() gives their names."""
+    id: str
+    """Unique, non-empty, free of '/'."""
+    mjcf_path: str
+    parent: Optional[ElementRef]
+    """Body, site or frame to mount on, of an earlier instance or the scene; None = world."""
+    pos: list[float]
+    quat: list[float]
+    modes: list[CtrlModeSpec]
+    """Control modes for its own joints; [] = native only."""
+    free: bool
+    """Add a freejoint 'free' to a root without a joint; needs parent None."""
+    contact_exclusions: list[tuple[ElementRef, ElementRef]]
+    def __init__(self) -> None: ...
+
+
 class SceneObject:
     """MJCF asset or primitive object. A primitive needs size, and mass and friction unless
     fixed; unset rgba, mass or friction take MuJoCo's default. MESH needs mesh_path, with size
@@ -145,6 +183,8 @@ class SceneObject:
 
 class SiteSpec:
     """A frame marked on a body of the assembled scene."""
+    instance: str
+    """ModelInstance id the body is in; empty = a scene name."""
     body: str
     name: str
     pos: list[float]
@@ -159,6 +199,8 @@ class SiteSpec:
 class CameraSpec:
     """Named camera on a body, or in the world when body is empty. pos and fovy are required."""
     name: str
+    instance: str
+    """ModelInstance id of the anchor body; empty = a scene name."""
     body: str
     pos: Optional[list[float]]
     quat: list[float]
@@ -167,10 +209,10 @@ class CameraSpec:
 
 
 class SceneSpec:
-    """Full scene description. timestep and use_stage are required."""
+    """Full scene description. timestep, gravity and use_stage are required."""
     robots: list[RobotSpec]
     timestep: Optional[float]
-    gravity_z: float
+    gravity: Optional[tuple[float, float, float]]
     use_stage: Optional[bool]
     stage: str
     floor_z: float
@@ -180,6 +222,8 @@ class SceneSpec:
     objects: list[SceneObject]
     sites: list[SiteSpec]
     cameras: list[CameraSpec]
+    instances: list[ModelInstance]
+    """Composed after objects and robots, in order."""
     def __init__(self) -> None: ...
 
 
@@ -197,6 +241,23 @@ class ToolFrameSpec:
     tool_body: str
     tcp_site: str
     ft_sensors: list[ForceTorqueSensorSpec]
+    def __init__(self) -> None: ...
+
+
+class ForceTorqueSensorRef:
+    """ForceTorqueSensorSpec by element reference, of any instances."""
+    name: str
+    force_sensor: ElementRef
+    torque_sensor: ElementRef
+    frame_site: Optional[ElementRef]
+    def __init__(self) -> None: ...
+
+
+class ToolFrameRef:
+    """ToolFrameSpec by element reference, so a tool may span instances."""
+    tool_body: Optional[ElementRef]
+    tcp_site: Optional[ElementRef]
+    ft_sensors: list[ForceTorqueSensorRef]
     def __init__(self) -> None: ...
 
 
@@ -318,6 +379,23 @@ class Env:
         tool: Optional[ToolFrameSpec] = None,
     ) -> Robot:
         """Register a robot driven by chain; joint_names are the MuJoCo joints in chain order."""
+    def create_robot_by_ref(
+        self,
+        base_body: ElementRef,
+        tip_body: ElementRef,
+        tool: Optional[ToolFrameRef] = None,
+    ) -> Robot:
+        """create_robot by ElementRef: base, tip and tool elements may lie in different
+        instances."""
+    def create_robot_from_chain_by_ref(
+        self,
+        chain: kdl.Chain,
+        joints: Sequence[ElementRef],
+        tool: Optional[ToolFrameRef] = None,
+    ) -> Robot:
+        """create_robot_from_chain by ElementRef: joints are Joint references in chain order."""
+    def resolve(self, ref: ElementRef) -> str:
+        """The MuJoCo name ref has in this scene; raises naming ref when it does not resolve."""
     def step(self) -> bool:
         """Advance one timestep. step() never sleeps."""
     def update(self) -> None:

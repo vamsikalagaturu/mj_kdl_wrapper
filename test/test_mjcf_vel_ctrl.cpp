@@ -34,6 +34,7 @@ TEST(MjcfVelCtrlTest, ConvergesInVelocityMode)
     rs.modes = { { .mode = mj_kdl::CtrlMode::VELOCITY, .joints = {}, .kv = kVelGain } };
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
     sc.use_stage = true;
     sc.robots.push_back(rs);
 

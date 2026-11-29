@@ -82,6 +82,7 @@ class ArmModesTest : public testing::TestWithParam<ArmCase>
         mjcf_            = mj_kdl_examples::find_asset(c.mjcf);
         if (!fs::exists(mjcf_)) GTEST_SKIP() << c.mjcf << " not found";
         spec_.timestep  = 0.001;
+        spec_.gravity  = {0.0, 0.0, -9.81};
         spec_.use_stage = true;
         mj_kdl::RobotSpec rs;
         rs.path = mjcf_;
@@ -145,7 +146,7 @@ TEST_P(ArmModesTest, PositionTracksAJointTrajectory)
 
 TEST_P(ArmModesTest, SwitchesBetweenPositionAndTorqueWithoutAJump)
 {
-    KDL::ChainDynParam dyn(arm_.chain, KDL::Vector(0, 0, spec_.gravity_z));
+    KDL::ChainDynParam dyn(arm_.chain, KDL::Vector(spec_.gravity[0], spec_.gravity[1], spec_.gravity[2]));
     KDL::JntArray      q(n_), g(n_);
 
     mj_kdl::update(&env_);
@@ -187,7 +188,7 @@ TEST_P(ArmModesTest, SwitchesBetweenPositionAndTorqueWithoutAJump)
 
 TEST_P(ArmModesTest, GravityIsCompensatedOnlyOutsideTorque)
 {
-    KDL::ChainDynParam dyn(arm_.chain, KDL::Vector(0, 0, spec_.gravity_z));
+    KDL::ChainDynParam dyn(arm_.chain, KDL::Vector(spec_.gravity[0], spec_.gravity[1], spec_.gravity[2]));
     KDL::JntArray      q(n_), g(n_);
     for (int i = 0; i < n_; ++i) q(i) = GetParam().home[i];
     dyn.JntToGravity(q, g);
@@ -255,7 +256,7 @@ TEST_P(ArmModesTest, VelocityModeTracksTheJointVelocityCommand)
 {
     // No gravity, so the velocity actuators track with no steady-state error.
     mj_kdl::SceneSpec spec = spec_;
-    spec.gravity_z         = 0.0;
+    spec.gravity         = {0.0, 0.0, 0.0};
     spec.robots[0].modes   = { {},
                                { .mode = mj_kdl::CtrlMode::VELOCITY, .joints = {}, .kv = 100.0 } };
     mj_kdl::Env   env;
@@ -324,6 +325,7 @@ TEST(GripperModesTest, GripperStaysInPositionWhileTheArmSwitches)
     rs.attachments.push_back(mj_kdl_examples::gripper_attachment(grp_mjcf));
     mj_kdl::SceneSpec spec;
     spec.timestep  = 0.001;
+    spec.gravity  = {0.0, 0.0, -9.81};
     spec.use_stage = true;
     spec.robots.push_back(rs);
 
@@ -348,7 +350,7 @@ TEST(GripperModesTest, GripperStaysInPositionWhileTheArmSwitches)
     ASSERT_TRUE(mj_kdl::set_control_mode(&arm, mj_kdl::CtrlMode::TORQUE));
     EXPECT_TRUE(group_enabled(model, 0));
 
-    KDL::ChainDynParam        dyn(arm.chain, KDL::Vector(0, 0, spec.gravity_z));
+    KDL::ChainDynParam        dyn(arm.chain, KDL::Vector(spec.gravity[0], spec.gravity[1], spec.gravity[2]));
     const std::vector<double> q_ref = arm.jnt_pos_msr;
     auto                      run   = [&](double finger_cmd) {
         data->ctrl[fingers] = finger_cmd;
@@ -380,6 +382,7 @@ class MotorWheelModesTest : public testing::Test
     void SetUp() override
     {
         spec_.timestep  = 0.001;
+        spec_.gravity  = {0.0, 0.0, -9.81};
         spec_.use_stage = false;
         mj_kdl::RobotSpec rs;
         rs.path  = fixture_;
@@ -486,6 +489,7 @@ class AttachedArmModesTest : public testing::Test
         const std::string mjcf = mj_kdl_examples::find_asset("kinova_gen3/gen3.xml");
         if (!fs::exists(mjcf)) GTEST_SKIP() << "kinova_gen3/gen3.xml not found";
         spec_.timestep  = 0.001;
+        spec_.gravity  = {0.0, 0.0, -9.81};
         spec_.use_stage = false;
         mj_kdl::RobotSpec rs;
         rs.path = std::string(MJ_KDL_TEST_FIXTURES) + "/arm_mount.xml";
@@ -526,7 +530,7 @@ TEST_F(AttachedArmModesTest, OneArmSwitchesAndHoldsWhileTheOtherStaysInPosition)
     EXPECT_TRUE(group_enabled(env_.model, kRightPos)) << "the right arm stays in POSITION";
     EXPECT_FALSE(group_enabled(env_.model, kRightTrq));
 
-    KDL::ChainDynParam dyn(left_.chain, KDL::Vector(0, 0, spec_.gravity_z));
+    KDL::ChainDynParam dyn(left_.chain, KDL::Vector(spec_.gravity[0], spec_.gravity[1], spec_.gravity[2]));
     KDL::JntArray      q(7), g(7);
     mj_kdl::update(&env_);
     const std::vector<double> left_ref  = left_.jnt_pos_msr;

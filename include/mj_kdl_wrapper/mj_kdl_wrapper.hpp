@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -189,6 +190,63 @@ struct RobotSpec
     std::vector<CtrlModeSpec>   modes = { CtrlModeSpec{} }; // TORQUE; {} = native mode only
 };
 
+/**
+ * @ingroup grp_types
+ * Kind of element an ElementRef names; the values are MuJoCo's mjtObj. MuJoCo compiles frames
+ * away, so a Frame reference only names the parent a ModelInstance mounts on.
+ */
+enum class ElementKind : int {
+    Body     = mjOBJ_BODY,
+    Joint    = mjOBJ_JOINT,
+    Geom     = mjOBJ_GEOM,
+    Site     = mjOBJ_SITE,
+    Camera   = mjOBJ_CAMERA,
+    Actuator = mjOBJ_ACTUATOR,
+    Sensor   = mjOBJ_SENSOR,
+    Frame    = mjOBJ_FRAME,
+};
+
+/**
+ * @ingroup grp_types
+ * An element as its own MJCF authors it: the ModelInstance::id it belongs to, the name that file
+ * gives it, and its kind. resolve() turns it into the name it has in the scene.
+ * An empty instance names an element the scene holds outside every instance (the stage, a
+ * SceneObject, a SiteSpec, a RobotSpec's elements) by its scene name.
+ */
+struct ElementRef
+{
+    std::string instance;
+    std::string name;
+    ElementKind kind = ElementKind::Body;
+};
+
+/**
+ * @ingroup grp_types
+ * One MJCF model composed into the scene: an arm, gripper, mount, F/T sensor, mobile base or
+ * object. Attached straight into the scene, never nested, so every element keeps its authored
+ * name inside the instance's own namespace; resolve() gives the composed name.
+ *
+ * id is unique in the scene, non-empty and free of '/'. Its namespace prefix is "<id>/".
+ * parent is the body, site or frame it mounts on (default: the worldbody); an instance must come
+ * after the instance it mounts on. pos/quat are offsets in the parent frame, as for
+ * AttachmentSpec. modes are as AttachmentSpec::modes: native only by default, so an arm that
+ * should also take TORQUE lists { CtrlModeSpec{} }. free adds a freejoint named "free" to a root
+ * that has no joint of its own, as SceneObject::fixed = false does; such a body must be a child
+ * of the worldbody (MuJoCo), so free needs parent unset. contact_exclusions are body pairs of any
+ * instances, excluded from contact.
+ */
+struct ModelInstance
+{
+    std::string                                    id;
+    std::string                                    mjcf_path;
+    std::optional<ElementRef>                      parent;
+    double                                         pos[3]  = { 0, 0, 0 };    // [m]
+    double                                         quat[4] = { 0, 0, 0, 1 }; // [x, y, z, w]
+    std::vector<CtrlModeSpec>                      modes;
+    bool                                           free = false;
+    std::vector<std::pair<ElementRef, ElementRef>> contact_exclusions;
+};
+
 /** @ingroup grp_types
  *  Shape of a primitive SceneObject; build_scene() rejects one left Unspecified. */
 enum class Shape { Unspecified, BOX, SPHERE, CYLINDER, ELLIPSOID, MESH };
@@ -295,6 +353,7 @@ struct SceneObject
  */
 struct SiteSpec
 {
+    std::string instance; // the ModelInstance::id body is authored in; empty = a scene name
     std::string body;
     std::string name;                             // unique within the scene
     double      pos[3]  = { 0.0, 0.0, 0.0 };      // offset in the body frame [m]
@@ -314,6 +373,7 @@ struct SiteSpec
 struct CameraSpec
 {
     std::string name;
+    std::string instance;                         // ModelInstance::id of body; empty = a scene name
     std::string body;                             // anchor body; empty = worldbody
     double      pos[3]  = { NAN, NAN, NAN };      // position in the anchor body's frame [m]
     double      quat[4] = { 0.0, 0.0, 0.0, 1.0 }; // orientation [x, y, z, w]
@@ -329,17 +389,30 @@ struct CameraSpec
 struct SceneSpec
 {
     std::vector<RobotSpec> robots;
-    double                 timestep  = NAN;   // required; suggested 0.001 [s]
-    double                 gravity_z = -9.81; // [m/s^2]
-    bool                   use_stage;         // required; false builds on an empty world
-    std::string            stage;             // stage MJCF path; empty = the bundled default
-    double                 floor_z  = 0.0;    // added to the height of the stage's planes [m]
+    double                 timestep = NAN;               // required; suggested 0.001 [s]
+    std::array<double, 3>  gravity  = { NAN, NAN, NAN }; // required; world axes [m/s^2]
+    bool                   use_stage;                    // required; false builds on an empty world
+    std::string            stage;            // stage MJCF path; empty = the bundled default
+    double                 floor_z  = 0.0;   // added to the height of the stage's planes [m]
     bool       speculative_contacts = false; // MuJoCo's speculative flag: contacts before an impact
-    Integrator integrator           = Integrator::Robot; // the first robot's unless set
-    Solver     solver               = Solver::Robot;     // the first robot's unless set
+    Integrator integrator           = Integrator::Robot; // the models' merged option unless set
+    Solver     solver               = Solver::Robot;     // the models' merged option unless set
     std::vector<SceneObject> objects;
     std::vector<SiteSpec>    sites;
     std::vector<CameraSpec>  cameras;
+    // Composed after objects and robots, in order; they do not set the scene's <option>.
+    std::vector<ModelInstance> instances;
+};
+
+/**
+ * @ingroup grp_scene
+ * The names a built scene gives its ModelInstances: each id's namespace prefix and the model they
+ * resolve in. Filled by build_scene(); an Env keeps its own in Env::resolver.
+ */
+struct SceneResolver
+{
+    const mjModel                     *model = nullptr;
+    std::map<std::string, std::string> prefixes; // ModelInstance::id -> its namespace prefix
 };
 
 /**
@@ -400,6 +473,33 @@ struct ToolFrameSpec
     KDL::Frame  tcp_frame = KDL::Frame::Identity(); // manual TCP in tip frame (fallback)
     std::vector<ForceTorqueSensorSpec> ft_sensors;
     double tcp_identity_tol = 1e-12; // a tcp_frame this close to identity means no TCP
+};
+
+/**
+ * @ingroup grp_types
+ * ForceTorqueSensorSpec by element reference: force_sensor and torque_sensor are Sensor
+ * references, frame_site a Site reference, each of any instance.
+ */
+struct ForceTorqueSensorRef
+{
+    std::string               name; // logical wrapper name
+    ElementRef                force_sensor;
+    ElementRef                torque_sensor;
+    std::optional<ElementRef> frame_site;
+};
+
+/**
+ * @ingroup grp_types
+ * ToolFrameSpec by element reference, so a tool may span instances (an F/T mount and a gripper
+ * on an arm): tool_body is a Body reference, tcp_site a Site reference.
+ */
+struct ToolFrameRef
+{
+    std::optional<ElementRef>         tool_body;
+    std::optional<ElementRef>         tcp_site;
+    KDL::Frame                        tcp_frame = KDL::Frame::Identity(); // as ToolFrameSpec's
+    std::vector<ForceTorqueSensorRef> ft_sensors;
+    double                            tcp_identity_tol = 1e-12;
 };
 
 
@@ -597,7 +697,8 @@ struct Env
     mjModel             *model = nullptr;
     mjData              *data  = nullptr;
     std::vector<Robot *> robots;
-    SceneState           scene; // bind slots with bind_scene_*(&env.scene, ...)
+    SceneState           scene;    // bind slots with bind_scene_*(&env.scene, ...)
+    SceneResolver        resolver; // follows the model across rebuilds
     ResetHook            on_reset;
     // Takes each compiled pair; returns the pair to run on, which the Env never frees.
     std::function<std::pair<mjModel *, mjData *>(mjModel *, mjData *)> adopt;
@@ -670,6 +771,35 @@ Status init_robot_from_chain(
 
 /**
  * @ingroup grp_robot
+ * init_robot_from_mjcf() by element reference, resolved through env->resolver: base_body and
+ * tip_body are Body references, which may lie in different instances (a mobile base and its
+ * arm); so may every element of tool. A reference that does not resolve, or names the wrong
+ * kind, fails with the reference in the error.
+ */
+Status init_robot_from_mjcf(
+  Robot              *r,
+  Env                *env,
+  const ElementRef   &base_body,
+  const ElementRef   &tip_body,
+  const ToolFrameRef *tool = nullptr
+);
+
+/**
+ * @ingroup grp_robot
+ * init_robot_from_chain() by element reference: joints are Joint references in KDL chain order,
+ * of any instances. tool has no default: with one, a braced list of two string literals would
+ * also convert to std::vector<ElementRef>, so a name-based call would no longer compile.
+ */
+Status init_robot_from_chain(
+  Robot                         *r,
+  Env                           *env,
+  const KDL::Chain              &chain,
+  const std::vector<ElementRef> &joints,
+  const ToolFrameRef            *tool
+);
+
+/**
+ * @ingroup grp_robot
  * Per-joint torque/force saturation limit in KDL joint order for the actuator
  * of the robot's `ctrl_mode`: max(|lo|, |hi|) of its `forcerange` times |gear|,
  * and in TORQUE mode at most its `ctrlrange` times |gear|. Joints with no
@@ -690,10 +820,30 @@ std::vector<double> joint_force_limits(const Robot *r, double fallback = 1e6);
  * @param[out] out_model  Newly allocated MuJoCo model; caller frees via destroy_scene().
  * @param[out] out_data   Newly allocated MuJoCo data; caller frees via destroy_scene().
  * @param[in]  spec       Scene description: robots (with attachment chains), objects,
- *                        sites, cameras, timestep, gravity, floor, skybox.
+ *                        sites, cameras, instances, timestep, gravity, floor, skybox.
+ * @param[out] resolver   Optional: the names of spec->instances in out_model, for resolve().
  * @return an empty Status on success, else the error.
  */
-Status build_scene(mjModel **out_model, mjData **out_data, const SceneSpec *spec);
+Status build_scene(
+  mjModel        **out_model,
+  mjData         **out_data,
+  const SceneSpec *spec,
+  SceneResolver   *resolver = nullptr
+);
+
+/**
+ * @ingroup grp_scene
+ * The name ref has in the scene resolver describes, and its MuJoCo id when id is given.
+ * Fails, naming ref, on an unknown instance, an element the instance does not have, an element of
+ * another kind (the error says which), and a Frame reference, which has no compiled element.
+ * Names are unique per kind in a MuJoCo model, so a reference never resolves to two elements.
+ */
+Status resolve(
+  const SceneResolver *resolver,
+  const ElementRef    &ref,
+  std::string         *name,
+  int                 *id = nullptr
+);
 
 /**
  * @ingroup grp_scene

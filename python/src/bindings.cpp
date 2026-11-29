@@ -31,6 +31,8 @@ using mj_kdl::AttachTarget;
 using mj_kdl::CameraSpec;
 using mj_kdl::Condim;
 using mj_kdl::CtrlMode;
+using mj_kdl::ElementKind;
+using mj_kdl::ElementRef;
 using mj_kdl::RobotSpec;
 using mj_kdl::SceneObject;
 using mj_kdl::SceneSpec;
@@ -64,6 +66,18 @@ struct PyRobotSpec
     std::vector<mj_kdl::CtrlModeSpec> modes = mj_kdl::RobotSpec{}.modes;
 };
 
+struct PyModelInstance
+{
+    std::string                                    id;
+    std::string                                    mjcf_path;
+    std::optional<ElementRef>                      parent;
+    std::array<double, 3>                          pos  = { 0.0, 0.0, 0.0 };
+    std::array<double, 4>                          quat = { 0.0, 0.0, 0.0, 1.0 };
+    std::vector<mj_kdl::CtrlModeSpec>              modes;
+    bool                                           free = false;
+    std::vector<std::pair<ElementRef, ElementRef>> contact_exclusions;
+};
+
 struct PySceneObject
 {
     std::string                          name;
@@ -87,6 +101,7 @@ struct PySceneObject
 struct PyCameraSpec
 {
     std::string                          name;
+    std::string                          instance;
     std::string                          body;
     std::optional<std::array<double, 3>> pos;
     std::array<double, 4>                quat = { 0.0, 0.0, 0.0, 1.0 };
@@ -95,6 +110,7 @@ struct PyCameraSpec
 
 struct PySiteSpec
 {
+    std::string           instance;
     std::string           body;
     std::string           name;
     std::array<double, 3> pos   = { 0.0, 0.0, 0.0 };
@@ -105,18 +121,19 @@ struct PySiteSpec
 
 struct PySceneSpec
 {
-    std::vector<PyRobotSpec>   robots;
-    std::optional<double>      timestep;
-    double                     gravity_z = -9.81;
-    std::optional<bool>        use_stage;
-    std::string                stage;
-    double                     floor_z              = 0.0;
-    bool                       speculative_contacts = false;
-    mj_kdl::Integrator         integrator           = mj_kdl::Integrator::Robot;
-    mj_kdl::Solver             solver               = mj_kdl::Solver::Robot;
-    std::vector<PySceneObject> objects;
-    std::vector<PySiteSpec>    sites;
-    std::vector<PyCameraSpec>  cameras;
+    std::vector<PyRobotSpec>             robots;
+    std::optional<double>                timestep;
+    std::optional<std::array<double, 3>> gravity;
+    std::optional<bool>                  use_stage;
+    std::string                          stage;
+    double                               floor_z              = 0.0;
+    bool                                 speculative_contacts = false;
+    mj_kdl::Integrator                   integrator           = mj_kdl::Integrator::Robot;
+    mj_kdl::Solver                       solver               = mj_kdl::Solver::Robot;
+    std::vector<PySceneObject>           objects;
+    std::vector<PySiteSpec>              sites;
+    std::vector<PyCameraSpec>            cameras;
+    std::vector<PyModelInstance>         instances;
 };
 
 struct PyForceTorqueSensorSpec
@@ -132,6 +149,13 @@ struct PyToolFrameSpec
     std::string                          tool_body;
     std::string                          tcp_site;
     std::vector<PyForceTorqueSensorSpec> ft_sensors;
+};
+
+struct PyToolFrameRef
+{
+    std::optional<ElementRef>                 tool_body;
+    std::optional<ElementRef>                 tcp_site;
+    std::vector<mj_kdl::ForceTorqueSensorRef> ft_sensors;
 };
 
 struct PyEnv;
@@ -208,8 +232,9 @@ SceneObject to_cpp(const PySceneObject &src)
 CameraSpec to_cpp(const PyCameraSpec &src)
 {
     CameraSpec out;
-    out.name = src.name;
-    out.body = src.body;
+    out.name     = src.name;
+    out.instance = src.instance;
+    out.body     = src.body;
     if (!src.pos) throw std::runtime_error("CameraSpec.pos must be set");
     if (!src.fovy) throw std::runtime_error("CameraSpec.fovy must be set");
     std::ranges::copy(*src.pos, out.pos);
@@ -222,9 +247,10 @@ SceneSpec to_cpp(const PySceneSpec &src)
 {
     SceneSpec out;
     if (!src.timestep) throw std::runtime_error("SceneSpec.timestep must be set");
+    if (!src.gravity) throw std::runtime_error("SceneSpec.gravity must be set");
     if (!src.use_stage) throw std::runtime_error("SceneSpec.use_stage must be set");
     out.timestep             = *src.timestep;
-    out.gravity_z            = src.gravity_z;
+    out.gravity              = *src.gravity;
     out.use_stage            = *src.use_stage;
     out.stage                = src.stage;
     out.floor_z              = src.floor_z;
@@ -238,8 +264,9 @@ SceneSpec to_cpp(const PySceneSpec &src)
     out.sites.reserve(src.sites.size());
     for (const auto &item : src.sites) {
         mj_kdl::SiteSpec site;
-        site.body = item.body;
-        site.name = item.name;
+        site.instance = item.instance;
+        site.body     = item.body;
+        site.name     = item.name;
         std::ranges::copy(item.pos, site.pos);
         std::ranges::copy(item.quat, site.quat);
         site.size  = item.size;
@@ -248,6 +275,19 @@ SceneSpec to_cpp(const PySceneSpec &src)
     }
     out.cameras.reserve(src.cameras.size());
     for (const auto &item : src.cameras) out.cameras.push_back(to_cpp(item));
+    out.instances.reserve(src.instances.size());
+    for (const auto &item : src.instances) {
+        mj_kdl::ModelInstance instance;
+        instance.id        = item.id;
+        instance.mjcf_path = item.mjcf_path;
+        instance.parent    = item.parent;
+        std::ranges::copy(item.pos, instance.pos);
+        std::ranges::copy(item.quat, instance.quat);
+        instance.modes              = item.modes;
+        instance.free               = item.free;
+        instance.contact_exclusions = item.contact_exclusions;
+        out.instances.push_back(std::move(instance));
+    }
     return out;
 }
 
@@ -357,6 +397,15 @@ mj_kdl::ToolFrameSpec to_cpp(const PyToolFrameSpec &src)
           .frame_site    = item.frame_site,
         });
     }
+    return out;
+}
+
+mj_kdl::ToolFrameRef to_cpp(const PyToolFrameRef &src)
+{
+    mj_kdl::ToolFrameRef out;
+    out.tool_body  = src.tool_body;
+    out.tcp_site   = src.tcp_site;
+    out.ft_sensors = src.ft_sensors;
     return out;
 }
 
@@ -472,6 +521,27 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
       const std::string              &prefix,
       const PyToolFrameSpec          *tool
     );
+
+    std::shared_ptr<PyRobot> create_robot(
+      const ElementRef     &base_body,
+      const ElementRef     &tip_body,
+      const PyToolFrameRef *tool
+    );
+
+    std::shared_ptr<PyRobot> create_robot_from_chain(
+      const KDL::Chain              &chain,
+      const std::vector<ElementRef> &joints,
+      const PyToolFrameRef          *tool
+    );
+
+    std::string resolve(const ElementRef &ref) const
+    {
+        ensure_open();
+        std::string name;
+        if (mj_kdl::Status s = mj_kdl::resolve(&env.resolver, ref, &name); !s)
+            throw std::runtime_error(s.error);
+        return name;
+    }
 
     mj_kdl::ResetInfo reset(const mj_kdl::ResetOptions *options)
     {
@@ -749,6 +819,50 @@ std::shared_ptr<PyRobot> PyEnv::create_robot_from_chain(
     return out;
 }
 
+std::shared_ptr<PyRobot> PyEnv::create_robot(
+  const ElementRef     &base_body,
+  const ElementRef     &tip_body,
+  const PyToolFrameRef *tool
+)
+{
+    ensure_open();
+    auto out       = std::make_shared<PyRobot>();
+    out->env_owner = py::cast(shared_from_this());
+    mj_kdl::ToolFrameRef cpp_tool;
+    if (tool) cpp_tool = to_cpp(*tool);
+    mj_kdl::Status s;
+    {
+        py::gil_scoped_release nogil;
+        s = mj_kdl::init_robot_from_mjcf(
+          &out->robot, &env, base_body, tip_body, tool ? &cpp_tool : nullptr
+        );
+    }
+    if (!s) throw std::runtime_error(s.error);
+    return out;
+}
+
+std::shared_ptr<PyRobot> PyEnv::create_robot_from_chain(
+  const KDL::Chain              &chain,
+  const std::vector<ElementRef> &joints,
+  const PyToolFrameRef          *tool
+)
+{
+    ensure_open();
+    auto out       = std::make_shared<PyRobot>();
+    out->env_owner = py::cast(shared_from_this());
+    mj_kdl::ToolFrameRef cpp_tool;
+    if (tool) cpp_tool = to_cpp(*tool);
+    mj_kdl::Status s;
+    {
+        py::gil_scoped_release nogil;
+        s = mj_kdl::init_robot_from_chain(
+          &out->robot, &env, chain, joints, tool ? &cpp_tool : nullptr
+        );
+    }
+    if (!s) throw std::runtime_error(s.error);
+    return out;
+}
+
 #ifdef MJ_KDL_PYTHON_VIEWER
 // The C++ viewer on an Env; while it is closed, pace() does nothing and the queries are False.
 // Calls drop the GIL: the window's thread never takes it, the Env's thread may wait on the window.
@@ -930,6 +1044,34 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .value("Site", AttachKind::Site)
       .value("Frame", AttachKind::Frame);
 
+    py::enum_<ElementKind>(m, "ElementKind")
+      .value("Body", ElementKind::Body)
+      .value("Joint", ElementKind::Joint)
+      .value("Geom", ElementKind::Geom)
+      .value("Site", ElementKind::Site)
+      .value("Camera", ElementKind::Camera)
+      .value("Actuator", ElementKind::Actuator)
+      .value("Sensor", ElementKind::Sensor)
+      .value("Frame", ElementKind::Frame);
+
+    py::class_<ElementRef>(
+      m,
+      "ElementRef",
+      "An element as its own MJCF authors it: instance id, authored name, kind. An empty "
+      "instance names a scene element outside every instance by its scene name."
+    )
+      .def(
+        py::init([](std::string instance, std::string name, ElementKind kind) {
+            return ElementRef{ std::move(instance), std::move(name), kind };
+        }),
+        py::arg("instance"),
+        py::arg("name"),
+        py::arg("kind") = ElementKind::Body
+      )
+      .def_readwrite("instance", &ElementRef::instance, "ModelInstance.id; empty = the scene.")
+      .def_readwrite("name", &ElementRef::name, "Name the instance's own MJCF gives the element.")
+      .def_readwrite("kind", &ElementRef::kind, "Element kind.");
+
     py::enum_<Shape>(m, "Shape")
       .value("Unspecified", Shape::Unspecified)
       .value("BOX", Shape::BOX)
@@ -1035,6 +1177,36 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "modes", &PyRobotSpec::modes, "Extra control modes; default [TORQUE], [] = native only."
       );
 
+    py::class_<PyModelInstance>(
+      m,
+      "ModelInstance",
+      "One MJCF model composed straight into the scene, its elements in the namespace of its id; "
+      "Env.resolve() gives their names."
+    )
+      .def(py::init<>())
+      .def_readwrite("id", &PyModelInstance::id, "Unique, non-empty, free of '/'.")
+      .def_readwrite("mjcf_path", &PyModelInstance::mjcf_path, "The model's MJCF path.")
+      .def_readwrite(
+        "parent",
+        &PyModelInstance::parent,
+        "Body, site or frame to mount on, of an earlier instance or the scene; None = world."
+      )
+      .def_readwrite("pos", &PyModelInstance::pos, "Offset in the parent frame, in meters.")
+      .def_readwrite("quat", &PyModelInstance::quat, "Orientation offset [x, y, z, w].")
+      .def_readwrite(
+        "modes", &PyModelInstance::modes, "Control modes for its own joints; [] = native only."
+      )
+      .def_readwrite(
+        "free",
+        &PyModelInstance::free,
+        "Add a freejoint 'free' to a root without a joint; needs parent None."
+      )
+      .def_readwrite(
+        "contact_exclusions",
+        &PyModelInstance::contact_exclusions,
+        "Body ElementRef pairs, of any instances, excluded from contact."
+      );
+
     py::class_<PySceneObject>(
       m,
       "SceneObject",
@@ -1085,6 +1257,9 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
 
     py::class_<PySiteSpec>(m, "SiteSpec", "A frame marked on a body of the assembled scene.")
       .def(py::init<>())
+      .def_readwrite(
+        "instance", &PySiteSpec::instance, "ModelInstance id the body is in; empty = a scene name."
+      )
       .def_readwrite("body", &PySiteSpec::body, "Body to add the site to, by name.")
       .def_readwrite("name", &PySiteSpec::name, "Site name, unique within the scene.")
       .def_readwrite("pos", &PySiteSpec::pos, "Offset in the body frame, in meters.")
@@ -1099,6 +1274,11 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
     )
       .def(py::init<>())
       .def_readwrite("name", &PyCameraSpec::name, "Camera name.")
+      .def_readwrite(
+        "instance",
+        &PyCameraSpec::instance,
+        "ModelInstance id of the anchor body; empty = a scene name."
+      )
       .def_readwrite("body", &PyCameraSpec::body, "Anchor body name; empty means the worldbody.")
       .def_readwrite(
         "pos", &PyCameraSpec::pos, "Required position in the anchor body's frame, in meters."
@@ -1115,7 +1295,7 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "timestep", &PySceneSpec::timestep, "Required MuJoCo physics timestep in seconds."
       )
       .def_readwrite(
-        "gravity_z", &PySceneSpec::gravity_z, "World z gravity in m/s^2; defaults to -9.81."
+        "gravity", &PySceneSpec::gravity, "Required gravitational field in world axes, m/s^2."
       )
       .def_readwrite(
         "use_stage",
@@ -1143,7 +1323,12 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_readwrite("objects", &PySceneSpec::objects, "Scene objects and fixtures.")
       .def_readwrite("sites", &PySceneSpec::sites, "Frames to mark on the scene's bodies.")
-      .def_readwrite("cameras", &PySceneSpec::cameras, "Named fixed world cameras.");
+      .def_readwrite("cameras", &PySceneSpec::cameras, "Named fixed world cameras.")
+      .def_readwrite(
+        "instances",
+        &PySceneSpec::instances,
+        "ModelInstances, composed after objects and robots, in order."
+      );
 
     py::class_<PyForceTorqueSensorSpec>(
       m, "ForceTorqueSensorSpec", "Logical FT sensor backed by MuJoCo force and torque sensors."
@@ -1180,6 +1365,33 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "ft_sensors",
         &PyToolFrameSpec::ft_sensors,
         "Logical force-torque sensors attached to this robot."
+      );
+
+    py::class_<mj_kdl::ForceTorqueSensorRef>(
+      m, "ForceTorqueSensorRef", "ForceTorqueSensorSpec by element reference, of any instances."
+    )
+      .def(py::init<>())
+      .def_readwrite("name", &mj_kdl::ForceTorqueSensorRef::name, "Logical wrapper sensor name.")
+      .def_readwrite(
+        "force_sensor", &mj_kdl::ForceTorqueSensorRef::force_sensor, "Sensor ElementRef."
+      )
+      .def_readwrite(
+        "torque_sensor", &mj_kdl::ForceTorqueSensorRef::torque_sensor, "Sensor ElementRef."
+      )
+      .def_readwrite(
+        "frame_site",
+        &mj_kdl::ForceTorqueSensorRef::frame_site,
+        "Optional Site ElementRef that defines the sensor frame."
+      );
+
+    py::class_<PyToolFrameRef>(
+      m, "ToolFrameRef", "ToolFrameSpec by element reference, so a tool may span instances."
+    )
+      .def(py::init<>())
+      .def_readwrite("tool_body", &PyToolFrameRef::tool_body, "Optional Body ElementRef.")
+      .def_readwrite("tcp_site", &PyToolFrameRef::tcp_site, "Optional Site ElementRef.")
+      .def_readwrite(
+        "ft_sensors", &PyToolFrameRef::ft_sensors, "Logical force-torque sensors of the robot."
       );
 
     py::class_<mj_kdl::ResetOptions>(m, "ResetOptions")
@@ -1457,6 +1669,38 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "Register a robot driven by a given PyKDL.Chain; joint_names are the MuJoCo joints in "
         "chain order. The chain is used as is (no tool inertia lumped); tool only names FT "
         "sensors."
+      )
+      .def(
+        "create_robot_by_ref",
+        [](
+          const std::shared_ptr<PyEnv> &self,
+          const ElementRef             &base_body,
+          const ElementRef             &tip_body,
+          const PyToolFrameRef         *tool
+        ) { return self->create_robot(base_body, tip_body, tool); },
+        py::arg("base_body"),
+        py::arg("tip_body"),
+        py::arg("tool") = py::none(),
+        "create_robot by ElementRef: base, tip and tool elements may lie in different instances."
+      )
+      .def(
+        "create_robot_from_chain_by_ref",
+        [](
+          const std::shared_ptr<PyEnv>  &self,
+          const py::object              &chain,
+          const std::vector<ElementRef> &joints,
+          const PyToolFrameRef          *tool
+        ) { return self->create_robot_from_chain(chain.cast<KDL::Chain>(), joints, tool); },
+        py::arg("chain"),
+        py::arg("joints"),
+        py::arg("tool") = py::none(),
+        "create_robot_from_chain by ElementRef: joints are Joint references in chain order."
+      )
+      .def(
+        "resolve",
+        &PyEnv::resolve,
+        py::arg("ref"),
+        "The MuJoCo name ref has in this scene; raises naming ref when it does not resolve."
       )
       .def("step", &PyEnv::step, "Advance one timestep. step() never sleeps.")
       .def(

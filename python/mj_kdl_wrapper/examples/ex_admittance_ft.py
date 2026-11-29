@@ -107,6 +107,7 @@ def build_env() -> tuple[mjk.Env, mjk.Robot]:
     table = table_object()
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = [table]
 

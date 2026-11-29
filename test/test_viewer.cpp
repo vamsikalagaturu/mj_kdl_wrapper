@@ -14,6 +14,7 @@ TEST(Viewer, AViewerThatCannotOpenReturnsAnError)
 {
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
     sc.use_stage = true;
     mj_kdl::Env env;
     ASSERT_TRUE(mj_kdl::init_env(&env, &sc));

@@ -46,8 +46,8 @@ Scenes are declared with `SceneSpec`. `timestep` and `use_stage` have no
 defaults - they are choices the wrapper refuses to guess on your behalf.
 `use_stage = true` builds on a stage MJCF (floor, sky, haze, lights): the
 bundled `assets/stage/default.xml` unless `SceneSpec::stage` names another;
-`use_stage = false` builds on an empty world. `build_scene` fails unless `timestep` is set and > 0.
-`gravity_z` defaults to Earth gravity (-9.81 m/s^2). Calls that can fail return
+`use_stage = false` builds on an empty world. `build_scene` fails unless `timestep` is set and > 0
+and `gravity` (the field in world axes, e.g. `{0.0, 0.0, -9.81}` m/s^2) is set. Calls that can fail return
 `mj_kdl::Status`: `false` on failure, with the reason in `error`.
 
 ```cpp
@@ -56,6 +56,7 @@ bundled `assets/stage/default.xml` unless `SceneSpec::stage` names another;
 
 mj_kdl::SceneSpec scene;
 scene.timestep  = 0.001;   // [s]
+scene.gravity  = {0.0, 0.0, -9.81};
 scene.use_stage = true;
 scene.robots.push_back(mj_kdl::RobotSpec{
     .path = mj_kdl_examples::asset("kinova_gen3/gen3.xml"),
@@ -86,7 +87,7 @@ Important fields:
 ```cpp
 mj_kdl::SceneSpec scene;
 scene.timestep  = 0.001;
-scene.gravity_z = -9.81;
+scene.gravity  = {0.0, 0.0, -9.81};
 scene.use_stage = true;
 scene.stage     = "";   // empty: the bundled assets/stage/default.xml
 scene.robots    = {};
@@ -176,7 +177,7 @@ KDL dynamics work directly from the generated chain:
 
 ```cpp
 robot.ctrl_mode = mj_kdl::CtrlMode::TORQUE;
-KDL::ChainDynParam dyn(robot.chain, KDL::Vector(0.0, 0.0, scene.gravity_z));
+KDL::ChainDynParam dyn(robot.chain, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
 KDL::JntArray q(robot.n_joints);
 KDL::JntArray g(robot.n_joints);
 
@@ -715,6 +716,7 @@ writing `surface_z` into the robot position by hand:
 ```cpp
 mj_kdl::SceneSpec scene;
 scene.timestep  = 0.001;
+scene.gravity  = {0.0, 0.0, -9.81};
 scene.use_stage = true;
 scene.objects.push_back(table);
 scene.objects.push_back(cube);
@@ -789,7 +791,7 @@ KDL::ChainFkSolverPos_recursive fk(robot.chain);
 KDL::ChainIkSolverVel_pinv ik_vel(robot.chain);
 KDL::ChainIkSolverPos_NR_JL ik_pos(
     robot.chain, q_min, q_max, fk, ik_vel, 100, 1e-5);
-KDL::ChainDynParam dyn(robot.chain, KDL::Vector(0.0, 0.0, scene.gravity_z));
+KDL::ChainDynParam dyn(robot.chain, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
 ```
 
 `q_min` and `q_max` come from `robot.joint_limits`. Keep them in `KDL::JntArray`

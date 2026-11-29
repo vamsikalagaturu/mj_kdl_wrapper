@@ -52,6 +52,7 @@ import mj_kdl_wrapper as mjk
 
 spec = mjk.SceneSpec()
 spec.timestep = 0.001
+spec.gravity = (0.0, 0.0, -9.81)
 spec.use_stage = True
 
 robot_spec = mjk.RobotSpec()
@@ -359,7 +360,7 @@ fk.JntToCart(q, tcp)
 Gravity torques come from `ChainDynParam` on the same chain and `JntArray`:
 
 ```python
-dyn = kdl.ChainDynParam(chain, kdl.Vector(0.0, 0.0, env.spec.gravity_z))
+dyn = kdl.ChainDynParam(chain, kdl.Vector(*env.spec.gravity))
 g = kdl.JntArray(robot.n_joints)
 dyn.JntToGravity(q, g)
 ```
@@ -368,7 +369,7 @@ dyn.JntToGravity(q, g)
 
 ```python
 robot.set_control_mode(mjk.CtrlMode.TORQUE)   # seeds the torque ports, no jump
-dyn = kdl.ChainDynParam(robot.kdl_chain(), kdl.Vector(0.0, 0.0, env.spec.gravity_z))
+dyn = kdl.ChainDynParam(robot.kdl_chain(), kdl.Vector(*env.spec.gravity))
 q, g = kdl.JntArray(robot.n_joints), kdl.JntArray(robot.n_joints)
 
 while env.data.time < 5.0:

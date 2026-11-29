@@ -21,6 +21,7 @@ def test_ft_sensor_returns_pykdl_wrench():
 
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.robots = [robot_spec]
 

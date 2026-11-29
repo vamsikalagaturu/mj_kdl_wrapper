@@ -50,6 +50,7 @@ def build_env() -> tuple[mjk.Env, mjk.Robot]:
     table.fixed = True
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = [table]
     robot_spec = mjk.RobotSpec()
@@ -155,13 +156,13 @@ class Slide:
         self.env, self.robot = env, robot
         self.chain = robot.kdl_chain()
         self.fk = kdl.ChainFkSolverPos_recursive(self.chain)
-        gravity_z = env.model.opt.gravity[2]
-        root_acc = kdl.Twist(kdl.Vector(0.0, 0.0, -gravity_z), kdl.Vector.Zero())
+        gravity = kdl.Vector(*env.model.opt.gravity)
+        root_acc = kdl.Twist(-gravity, kdl.Vector.Zero())
         self.achd_approach = kdl.ChainHdSolver_Vereshchagin(self.chain, root_acc, 6)
         self.achd = kdl.ChainHdSolver_Vereshchagin(self.chain, root_acc, 5)
         # Driver weights 1 pass the commanded wrench through to the environment.
         self.achd.setDriverWeights(np.ones(5), np.zeros(5))
-        self.rnea = kdl.ChainIdSolver_RNE(self.chain, kdl.Vector(0.0, 0.0, gravity_z))
+        self.rnea = kdl.ChainIdSolver_RNE(self.chain, gravity)
         self.alpha6 = alpha_all()
         self.alpha5 = alpha_no_linear_z()
         segments = self.chain.getNrOfSegments()

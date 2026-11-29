@@ -125,6 +125,7 @@ inline mj_kdl::SceneSpec scene_spec()
 {
     mj_kdl::SceneSpec spec;
     spec.timestep  = 0.001;
+    spec.gravity  = {0.0, 0.0, -9.81};
     spec.use_stage = true;
     return spec;
 }
@@ -298,9 +299,9 @@ constexpr double kRneaKd[7] = { 20, 28, 20, 28, 20, 28, 20 };
 // RNEA computed torque for one arm; the solvers keep a reference to robot.chain.
 struct RneaArm
 {
-    RneaArm(mj_kdl::Robot &r, double gravity_z)
-      : robot(r), n(r.chain.getNrOfJoints()), rnea(r.chain, KDL::Vector(0.0, 0.0, gravity_z)),
-        dyn(r.chain, KDL::Vector(0.0, 0.0, gravity_z)), q(n), qdot(n), qddot(n), tau(n),
+    RneaArm(mj_kdl::Robot &r, const KDL::Vector &gravity)
+      : robot(r), n(r.chain.getNrOfJoints()), rnea(r.chain, gravity),
+        dyn(r.chain, gravity), q(n), qdot(n), qddot(n), tau(n),
         f_ext(r.chain.getNrOfSegments(), KDL::Wrench::Zero())
     {}
 

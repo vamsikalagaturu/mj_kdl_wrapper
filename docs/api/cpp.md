@@ -63,6 +63,7 @@ implicit integrators.
 
 mj_kdl::SceneSpec sc;
 sc.timestep  = 0.001;   // [s]; required, must be > 0
+sc.gravity  = {0.0, 0.0, -9.81};
 sc.use_stage = true;
 sc.robots.push_back(mj_kdl::RobotSpec{
     .path = mj_kdl_examples::asset("kinova_gen3/gen3.xml")
@@ -227,6 +228,7 @@ robot_spec.attachments.push_back(gripper);
 
 mj_kdl::SceneSpec sc;
 sc.timestep  = 0.001;
+sc.gravity  = {0.0, 0.0, -9.81};
 sc.use_stage = true;
 sc.robots.push_back(robot_spec);
 mj_kdl::init_env(&env, &sc);
@@ -264,6 +266,7 @@ any body, site, or frame added by prior entries.
 ```cpp
 mj_kdl::SceneSpec sc;
 sc.timestep  = 0.001;
+sc.gravity  = {0.0, 0.0, -9.81};
 sc.use_stage = true;
 sc.robots = {
     mj_kdl::RobotSpec{ .path = "gen3.xml", .prefix = "r1_", .pos = { -0.5, 0.0, 0.0 } },
@@ -315,6 +318,7 @@ takes MuJoCo's own default: `rgba` on any primitive, `mass` (from the default de
 ```cpp
 mj_kdl::SceneSpec sc;
 sc.timestep  = 0.001;
+sc.gravity  = {0.0, 0.0, -9.81};
 sc.use_stage = true;
 
 mj_kdl::SceneObject table{

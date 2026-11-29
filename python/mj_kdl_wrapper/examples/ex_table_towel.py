@@ -55,6 +55,7 @@ def jnt(values) -> kdl.JntArray:
 def build_env() -> tuple[mjk.Env, mjk.Robot]:
     spec = mjk.SceneSpec()
     spec.timestep = 0.002  # see the module docstring
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.integrator = mjk.Integrator.Discrete
     spec.solver = mjk.Solver.Newton
@@ -168,7 +169,7 @@ def main() -> int:
     try:
         robot.set_control_mode(mjk.CtrlMode.TORQUE)
         chain = robot.kdl_chain()
-        gravity_vec = kdl.Vector(0.0, 0.0, env.spec.gravity_z)
+        gravity_vec = kdl.Vector(*env.spec.gravity)
         solver = (kdl.ChainIdSolver_RNE(chain, gravity_vec), chain.getNrOfSegments())
         dyn = kdl.ChainDynParam(chain, gravity_vec)
         fingers = env.data.actuator("g_fingers_actuator")

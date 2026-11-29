@@ -22,6 +22,7 @@ static mj_kdl::SceneSpec bare_scene()
 {
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
     sc.use_stage = false;
     return sc;
 }

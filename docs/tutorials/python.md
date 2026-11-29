@@ -99,6 +99,7 @@ def make_cube() -> mjk.SceneObject:
 def build_env() -> tuple[mjk.Env, mjk.Robot]:
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
 
     table = make_table()
@@ -155,7 +156,7 @@ def main() -> int:
 
         chain = robot.kdl_chain()
         fk = kdl.ChainFkSolverPos_recursive(chain)
-        dyn = kdl.ChainDynParam(chain, kdl.Vector(0.0, 0.0, env.spec.gravity_z))
+        dyn = kdl.ChainDynParam(chain, kdl.Vector(*env.spec.gravity))
 
         def tcp_xyz() -> list[float]:
             frame = kdl.Frame()
@@ -206,6 +207,7 @@ import mj_kdl_wrapper as mjk
 
 spec = mjk.SceneSpec()
 spec.timestep = 0.001
+spec.gravity = (0.0, 0.0, -9.81)
 spec.use_stage = True
 
 robot_spec = mjk.RobotSpec()
@@ -285,7 +287,7 @@ def joints(values) -> kdl.JntArray:
     return q
 
 chain = robot.kdl_chain()
-dyn = kdl.ChainDynParam(chain, kdl.Vector(0.0, 0.0, env.spec.gravity_z))
+dyn = kdl.ChainDynParam(chain, kdl.Vector(*env.spec.gravity))
 fk = kdl.ChainFkSolverPos_recursive(chain)
 
 def gravity() -> list[float]:
@@ -551,6 +553,7 @@ A pick-place task is the same pieces assembled with a small state machine:
 ```python
 spec = mjk.SceneSpec()
 spec.timestep = 0.001
+spec.gravity = (0.0, 0.0, -9.81)
 spec.use_stage = True
 
 table = mjk.SceneObject()

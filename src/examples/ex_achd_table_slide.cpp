@@ -213,11 +213,11 @@ int main(int argc, char **argv)
     print_contact_heights(env);
     if (!mj_kdl::set_control_mode(&robot, mj_kdl::CtrlMode::TORQUE)) return 1;
 
-    const KDL::Twist root_acc(KDL::Vector(0.0, 0.0, -scene.gravity_z), KDL::Vector::Zero());
+    const KDL::Twist root_acc(-KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]), KDL::Vector::Zero());
     KDL::ChainFkSolverPos_recursive fk(robot.chain);
     KDL::ChainHdSolver_Vereshchagin achd_approach(robot.chain, root_acc, 6);
     KDL::ChainHdSolver_Vereshchagin achd(robot.chain, root_acc, 5);
-    KDL::ChainIdSolver_RNE          rnea(robot.chain, KDL::Vector(0.0, 0.0, scene.gravity_z));
+    KDL::ChainIdSolver_RNE          rnea(robot.chain, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
     KDL::JntArray       q(n), qd(n), qdd(n), beta6(6), beta5(5), ff_tau(n), ctau(n), tau(n);
     const KDL::JntArray zero(n);
     KDL::Wrenches       f_ext(ns, KDL::Wrench::Zero());

@@ -78,6 +78,7 @@ def build_env() -> tuple[mjk.Env, mjk.Robot]:
 
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     spec.objects = [table, cube]
     spec.robots = [robot_spec]
@@ -261,7 +262,7 @@ def main() -> int:
         robot.set_control_mode(mjk.CtrlMode.TORQUE)
         fingers = env.data.actuator("g_fingers_actuator")
         chain = robot.kdl_chain()
-        dyn = kdl.ChainDynParam(chain, kdl.Vector(0.0, 0.0, env.spec.gravity_z))
+        dyn = kdl.ChainDynParam(chain, kdl.Vector(*env.spec.gravity))
         phases = pick_place_phases(robot)
         state = {
             "reset": False,

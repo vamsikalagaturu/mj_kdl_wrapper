@@ -53,7 +53,7 @@ command 1 into 4 N m. `update()` clamps it to `ctrlrange` and sets `saturated`.
 ## Physics options
 
 `<option>` is global to a scene, so it comes from one place: the first robot's own MJCF, with
-`SceneSpec::timestep` and `gravity_z` on top. MuJoCo drops the `<option>` of every attachment
+`SceneSpec::timestep` and `gravity` on top. MuJoCo drops the `<option>` of every attachment
 and later robot with an "Attach conflict" warning; the 2F-85's `cone="elliptic"
 impratio="10"` is one of them. `env.model->opt` can be changed after `init_env()`; a rebuild
 recompiles the model and drops that change.

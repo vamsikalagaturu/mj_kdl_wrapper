@@ -40,6 +40,7 @@ class MjcfPickTest : public testing::Test
         rs.attachments.push_back(ex::gripper_attachment(grp_mjcf));
         mj_kdl::SceneSpec sc;
         sc.timestep  = 0.001;
+        sc.gravity  = {0.0, 0.0, -9.81};
         sc.use_stage = true;
         sc.robots.push_back(rs);
         sc.objects.push_back(ex::cube_object(ex::kPickXY[0], ex::kPickXY[1], 0.0));

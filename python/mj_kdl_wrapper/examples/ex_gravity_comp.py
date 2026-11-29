@@ -34,6 +34,7 @@ def main() -> int:
 
     spec = mjk.SceneSpec()
     spec.timestep = 0.001
+    spec.gravity = (0.0, 0.0, -9.81)
     spec.use_stage = True
     robot_spec = mjk.RobotSpec()
     robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")
@@ -47,7 +48,7 @@ def main() -> int:
         robot.set_control_mode(mjk.CtrlMode.TORQUE)
         chain = robot.kdl_chain()
         fk = kdl.ChainFkSolverPos_recursive(chain)
-        dyn = kdl.ChainDynParam(chain, kdl.Vector(0.0, 0.0, spec.gravity_z))
+        dyn = kdl.ChainDynParam(chain, kdl.Vector(*spec.gravity))
 
         def on_reset(ctx):
             robot.set_joint_pos(HOME_POSE)

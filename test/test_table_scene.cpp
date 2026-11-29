@@ -28,6 +28,7 @@ static mj_kdl::SceneSpec empty_scene()
 {
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
     sc.use_stage = false;
     return sc;
 }
@@ -163,7 +164,7 @@ class TableSceneTest : public testing::Test
         EXPECT_NEAR(world_T_table_top.p.z(), kSurfaceZ, 1e-9);
 
         ASSERT_TRUE(mj_kdl::init_robot_from_mjcf(&s_, &env_, "base_link", "bracelet_link"));
-        dyn_ = std::make_unique<KDL::ChainDynParam>(s_.chain, KDL::Vector(0, 0, spec_.gravity_z));
+        dyn_ = std::make_unique<KDL::ChainDynParam>(s_.chain, KDL::Vector(spec_.gravity[0], spec_.gravity[1], spec_.gravity[2]));
         mj_kdl::set_joint_pos(&s_, q_home_);
     }
 };

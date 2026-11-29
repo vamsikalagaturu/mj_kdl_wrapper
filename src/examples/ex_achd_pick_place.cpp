@@ -76,10 +76,10 @@ struct Phase
 
 struct AchdController
 {
-    explicit AchdController(const mj_kdl::Robot &r, double gravity_z)
+    explicit AchdController(const mj_kdl::Robot &r, const KDL::Vector &gravity)
       : robot(r), n(r.chain.getNrOfJoints()), fk_pos(r.chain), fk_vel(r.chain),
-        achd(r.chain, KDL::Twist(KDL::Vector(0.0, 0.0, -gravity_z), KDL::Vector::Zero()), 6),
-        rnea(r.chain, KDL::Vector(0.0, 0.0, gravity_z)), q(n), qdot(n), qddot(n), ff_tau(n),
+        achd(r.chain, KDL::Twist(-gravity, KDL::Vector::Zero()), 6),
+        rnea(r.chain, gravity), q(n), qdot(n), qddot(n), ff_tau(n),
         constraint_tau(n), tau(n), beta(6), alpha(6),
         f_ext(r.chain.getNrOfSegments(), KDL::Wrench::Zero()),
         f_zero(r.chain.getNrOfSegments(), KDL::Wrench::Zero())
@@ -188,8 +188,8 @@ int main(int argc, char *argv[])
 
     const unsigned      n      = robot.chain.getNrOfJoints();
     const KDL::JntArray q_home = ex::home_q(n);
-    AchdController      ctrl(robot, scene.gravity_z);
-    KDL::ChainDynParam  dyn(robot.chain, KDL::Vector(0.0, 0.0, scene.gravity_z));
+    AchdController      ctrl(robot, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
+    KDL::ChainDynParam  dyn(robot.chain, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
 
     KDL::Frame home_tcp;
     ctrl.fk_pos.JntToCart(q_home, home_tcp);

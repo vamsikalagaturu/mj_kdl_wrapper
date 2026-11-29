@@ -12,6 +12,7 @@ include(GoogleTest)
 set(ALL_TESTS
   test_init
   test_dual_arm
+  test_instances
   test_table_scene
   test_mjcf_load
   test_mjcf_pos_ctrl
