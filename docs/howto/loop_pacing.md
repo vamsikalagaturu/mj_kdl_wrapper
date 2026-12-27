@@ -40,6 +40,35 @@ recomputes before integrating, and so do the frame getters. The cost per cycle i
 `mj_step`. With the viewer open, `step()` does nothing while its pause is on or every registered
 robot is paused.
 
+## Pausing the whole loop
+
+`step()` holds physics while the viewer is paused, but the loop around it keeps running: an
+integrator winds up and a timer counts on. `poll()` opens the tick instead, before anything is
+computed, and says what it is for:
+
+```cpp
+for (;;) {
+    const mj_kdl::RunState state = mj_kdl::poll(&env);
+    if (state == mj_kdl::RunState::Stopped) break;   // the window was closed
+    if (state == mj_kdl::RunState::Run) {
+        mj_kdl::update(&env);
+        // ... control, clock, state machine ...
+        mj_kdl::step(&env);
+    }
+    mj_kdl::pace_realtime(&viewer);
+}
+```
+
+- `poll()` carries out the window's reset, reload, history and edits, so `update()` reads the
+  state they left. On a paused tick it also shows them in the window.
+- `Run` stands until the `step()` that takes it. A single step in the window is one `Run`.
+- `step()` after `Paused` does nothing, even if the pause ended in between: that tick was not
+  computed. Without a `poll()` before it, `step()` polls itself.
+
+A reset reaches a controller through `Env::on_reset`. When the user loads a frame of the history or
+edits the State panel, `Env::on_state_edit` runs instead, with the measurements already read back:
+drop integrators and filters there, since the state and the time may have jumped.
+
 ## If your loop has no timing of its own
 
 Call `pace_realtime` once per iteration. This is what the bundled examples do, and it reproduces

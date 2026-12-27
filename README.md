@@ -36,22 +36,23 @@ in C++ and Python.
 
 ## Install
 
-Ubuntu/Debian, CMake >= 3.16, a C++20 compiler and, for Python, Python >= 3.12. MuJoCo 4.0.1
-and the secorolab Orocos KDL fork are built from source (`mj_kdl_wrapper.repos`); the system
-KDL is never used.
+Ubuntu/Debian, CMake >= 3.19, a C++20 compiler and, for Python, Python >= 3.12. CMake downloads
+the MuJoCo 4.2.0 release and builds the secorolab Orocos KDL fork (`mj_kdl_wrapper.repos`); the
+system KDL is never used.
 
 ```bash
 sudo apt install cmake g++ git python3-dev python3-venv vcstool libeigen3-dev ffmpeg \
+  libvulkan1 mesa-vulkan-drivers \
   libegl-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
-  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfontconfig-dev
+  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
 git clone https://github.com/vamsikalagaturu/mj_kdl_wrapper.git && cd mj_kdl_wrapper
-vcs import < mj_kdl_wrapper.repos            # the KDL fork and MuJoCo, into third_party/
+vcs import < mj_kdl_wrapper.repos            # the KDL fork and MuJoCo's source, into third_party/
 ```
 
-The second line of packages is for the render and viewer libraries (`libegl-dev` for render,
-the X11, Wayland and GL headers for MuJoCo's Filament and SDL2 builds); without them CMake
-builds the core only, and `pip install .` fails.
+The Vulkan packages run the recorder, with or without a GPU or a display; the last two lines are
+headers for the viewer's window. Without those CMake leaves the viewer out, and `pip install .`
+fails.
 
 `main` only advances at releases, so a plain clone is the latest release; `--branch vX.Y.Z`
 pins an older one. `vcstool` is also on PyPI; ROS apt sources name it `python3-vcstool`.
@@ -75,7 +76,7 @@ uv pip install .
 python python/mj_kdl_wrapper/examples/ex_table_pick_place.py --gui
 ```
 
-The wheel builds the core, the viewer and the recorder (from the `third_party/mujoco` source,
+The wheel builds the core, the viewer and the recorder (with sources from `third_party/mujoco`,
 so `vcs import` and the apt headers above are needed first) and bundles the KDL fork, PyKDL
 and the `assets/` models; `libmujoco` and its plugins come from the pinned `mujoco` pip
 package.

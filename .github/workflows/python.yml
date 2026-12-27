@@ -23,15 +23,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The wheel links the pip mujoco-core library and builds the same viewer and recorder as
-      # C++, so it needs the same headers (EGL, X11, Wayland) and ffmpeg for the recorder test.
+      # The wheel builds the same viewer and recorder as C++, so it needs the same headers, and for
+      # the recorder's tests ffmpeg and a Vulkan driver.
       - name: Install dependencies
         run: |
           sudo apt-get update -q
           sudo apt-get install -y \
-            ccache ninja-build ffmpeg vcstool \
+            ccache ninja-build ffmpeg vcstool libvulkan1 mesa-vulkan-drivers \
             libeigen3-dev libegl-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfontconfig-dev
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
       - name: Cache ccache
         uses: actions/cache@v4

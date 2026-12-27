@@ -15,7 +15,7 @@
  *
  * Prints the cube's final position; --headless exits 1 unless the cube rests within kMaxPlaceErr
  * of the place spot and the elbow stayed within kMaxElbowDrop of its reference; --record writes
- * an MP4 offscreen (EGL + ffmpeg) and implies --headless. */
+ * an MP4 offscreen (Vulkan + ffmpeg) and implies --headless. */
 
 #include "mj_kdl_wrapper/render.hpp"
 #include "mj_kdl_wrapper/viewer.hpp"

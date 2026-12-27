@@ -354,26 +354,31 @@ bool holder_constructed(PyObject *self)
       .holder_constructed();
 }
 
-// Shows the cycle collector the Python object T keeps: an Env's callback, a handle's Env.
-template<typename T, py::object T::*Ref> int gc_traverse(PyObject *self, visitproc visit, void *arg)
+// Shows the cycle collector the Python objects T keeps: an Env's callbacks, a handle's Env.
+template<typename T, py::object T::*...Refs>
+int gc_traverse(PyObject *self, visitproc visit, void *arg)
 {
     Py_VISIT(Py_TYPE(self));
-    if (holder_constructed(self)) Py_VISIT((py::cast<T &>(py::handle(self)).*Ref).ptr());
+    if (!holder_constructed(self)) return 0;
+    const T &value = py::cast<T &>(py::handle(self));
+    for (PyObject *kept : { (value.*Refs).ptr()... }) Py_VISIT(kept);
     return 0;
 }
 
-template<typename T, py::object T::*Ref> int gc_clear(PyObject *self)
+template<typename T, py::object T::*...Refs> int gc_clear(PyObject *self)
 {
-    if (holder_constructed(self)) py::cast<T &>(py::handle(self)).*Ref = py::object();
+    if (!holder_constructed(self)) return 0;
+    T &value = py::cast<T &>(py::handle(self));
+    ((value.*Refs = py::object()), ...);
     return 0;
 }
 
-template<typename T, py::object T::*Ref> py::custom_type_setup gc_keeps(bool clears)
+template<typename T, py::object T::*...Refs> py::custom_type_setup gc_keeps(bool clears)
 {
     return py::custom_type_setup([clears](PyHeapTypeObject *heap) {
         heap->ht_type.tp_flags |= Py_TPFLAGS_HAVE_GC;
-        heap->ht_type.tp_traverse = gc_traverse<T, Ref>;
-        heap->ht_type.tp_clear    = clears ? gc_clear<T, Ref> : nullptr;
+        heap->ht_type.tp_traverse = gc_traverse<T, Refs...>;
+        heap->ht_type.tp_clear    = clears ? gc_clear<T, Refs...> : nullptr;
     });
 }
 
@@ -414,9 +419,10 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
     PySceneSpec spec;
     mj_kdl::Env env;
     py::object  reset_callback;        // Python callable invoked by reset(), or None
+    py::object  state_edit_callback;   // Python callable for Env::on_state_edit, or None
     py::object  model_obj, data_obj;   // mujoco.MjModel / MjData the Env runs on
     py::object  next_model, next_data; // made by adopt during a (re)build, taken after it
-    std::optional<py::error_already_set> reset_error; // raised once the C++ reset has finished
+    std::optional<py::error_already_set> hook_error; // raised once the C++ call has finished
 
     ~PyEnv() { close(); }
 
@@ -425,24 +431,33 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
         if (!env.model || !env.data) throw std::runtime_error("env is closed");
     }
 
-    void wire_reset_hook()
+    void wire_hooks()
     {
+        env.on_state_edit = [this](mj_kdl::Env *) {
+            py::gil_scoped_acquire gil;
+            if (!state_edit_callback || state_edit_callback.is_none()) return;
+            try {
+                state_edit_callback();
+            } catch (py::error_already_set &err) {
+                if (!hook_error) hook_error = std::move(err);
+            }
+        };
         env.on_reset = [this](mj_kdl::ResetContext *ctx) {
             py::gil_scoped_acquire gil;
             if (!reset_callback || reset_callback.is_none()) return;
             try {
                 reset_callback(PyResetContext{ *ctx->options, *ctx->info });
             } catch (py::error_already_set &err) {
-                if (!reset_error) reset_error = std::move(err);
+                if (!hook_error) hook_error = std::move(err);
             }
         };
     }
 
-    void raise_reset_error()
+    void raise_hook_error()
     {
-        if (!reset_error) return;
-        py::error_already_set err = std::move(*reset_error);
-        reset_error.reset();
+        if (!hook_error) return;
+        py::error_already_set err = std::move(*hook_error);
+        hook_error.reset();
         throw err;
     }
 
@@ -492,7 +507,7 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
         }
         if (!s) throw std::runtime_error(s.error);
         out->take_next();
-        out->wire_reset_hook();
+        out->wire_hooks();
         return out;
     }
 
@@ -503,9 +518,10 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
             py::gil_scoped_release nogil;
             mj_kdl::cleanup(&env);
         }
-        model_obj      = py::object();
-        data_obj       = py::object();
-        reset_callback = py::object();
+        model_obj           = py::object();
+        data_obj            = py::object();
+        reset_callback      = py::object();
+        state_edit_callback = py::object();
     }
 
     std::shared_ptr<PyRobot> create_robot(
@@ -551,24 +567,27 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
             py::gil_scoped_release nogil;
             info = mj_kdl::reset(&env, options);
         }
-        raise_reset_error();
+        raise_hook_error();
         return info;
     }
 
-    // An EnvHooks::on_step may reset the Env, so on_reset can fail here too; it may also rebuild
+    // An EnvHooks::on_poll may reset the Env, so on_reset can fail here too; it may also rebuild
     // it (the viewer's Reload), and then the new mujoco objects are taken here.
-    bool step()
+    template<class Result> Result run_tick(Result (*tick)(mj_kdl::Env *))
     {
         ensure_open();
-        bool running = false;
+        Result result{};
         {
             py::gil_scoped_release nogil;
-            running = mj_kdl::step(&env);
+            result = tick(&env);
         }
         if (next_model) take_next();
-        raise_reset_error();
-        return running;
+        raise_hook_error();
+        return result;
     }
+
+    mj_kdl::RunState poll() { return run_tick(&mj_kdl::poll); }
+    bool             step() { return run_tick(&mj_kdl::step); }
 
     void update()
     {
@@ -1042,6 +1061,13 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .value("WARN", mj_kdl::LogLevel::WARN)
       .value("ERROR", mj_kdl::LogLevel::ERROR)
       .value("NONE", mj_kdl::LogLevel::NONE);
+
+    py::enum_<mj_kdl::RunState>(
+      m, "RunState", "What Env.poll() says of the tick: compute and step, hold, or end the loop."
+    )
+      .value("Run", mj_kdl::RunState::Run)
+      .value("Paused", mj_kdl::RunState::Paused)
+      .value("Stopped", mj_kdl::RunState::Stopped);
 
     py::enum_<AttachKind>(m, "AttachKind")
       .value("World", AttachKind::World)
@@ -1616,7 +1642,7 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       "Env",
       "The simulation: compiled scene and its robots. View it with Viewer, record or render it "
       "with VideoRecorder.",
-      gc_keeps<PyEnv, &PyEnv::reset_callback>(true)
+      gc_keeps<PyEnv, &PyEnv::reset_callback, &PyEnv::state_edit_callback>(true)
     )
       .def_static("build", &PyEnv::build, py::arg("spec"), "Build an environment from a SceneSpec.")
       .def("close", &PyEnv::close, "Free the model; robots become closed.")
@@ -1712,6 +1738,12 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         &PyEnv::resolve,
         py::arg("ref"),
         "The MuJoCo name ref has in this scene; raises naming ref when it does not resolve."
+      )
+      .def(
+        "poll",
+        &PyEnv::poll,
+        "Open a tick: carry out the viewer's actions and say whether it runs. The step() after it "
+        "takes the answer; a step() without one polls itself."
       )
       .def("step", &PyEnv::step, "Advance one timestep. step() never sleeps.")
       .def(
@@ -1824,7 +1856,21 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
             self.reset_callback = cb;
         },
         "Callable invoked by reset() after every robot is re-seeded; what it moves is read back. "
-        "Receives a ResetContext; an exception it raises comes out of reset() or step()."
+        "Receives a ResetContext; an exception it raises comes out of reset(), poll() or step()."
+      )
+      .def_property(
+        "on_state_edit",
+        [](const PyEnv &self) {
+            return self.state_edit_callback ? self.state_edit_callback : py::object(py::none());
+        },
+        [](PyEnv &self, const py::object &cb) {
+            if (!cb.is_none() && !PyCallable_Check(cb.ptr())) {
+                throw std::invalid_argument("on_state_edit must be callable or None");
+            }
+            self.state_edit_callback = cb;
+        },
+        "Callable without arguments, invoked when a user loads a frame of the viewer's history or "
+        "edits its State panel; an exception it raises comes out of poll() or step()."
       )
       .def(
         "body_frame",

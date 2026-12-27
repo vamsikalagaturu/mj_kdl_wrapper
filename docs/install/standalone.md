@@ -24,10 +24,10 @@ Instructions target Ubuntu/Debian. CMake checks `mjVERSION_HEADER` and stops if
 
 | Dependency | Version / source | Notes |
 |------------|------------------|-------|
-| MuJoCo | `4.0.0`, tag in `mj_kdl_wrapper.repos`, `MJ_KDL_MUJOCO_VERSION` in `cmake/Versions.cmake` | Built from source for C++; the wheel compiles against pip `mujoco-core==4.0.0` and depends on `mujoco==4.0.0` |
+| MuJoCo | `4.2.0`, `MJ_KDL_MUJOCO_VERSION` in `cmake/Versions.cmake`, tag in `mj_kdl_wrapper.repos` | The release archive, downloaded by CMake (sha256 pinned; Linux x86_64 and aarch64); render and the viewer also compile sources of the tag. The wheel depends on `mujoco==4.2.0` |
 | Orocos KDL | secorolab fork, branch `vereshchagin-driver-weighting`, from `mj_kdl_wrapper.repos` | Built from source; system `liborocos-kdl` is not used |
-| vcstool | any | Checks out the KDL fork and MuJoCo (`vcs import < mj_kdl_wrapper.repos`) |
-| CMake | `>=3.16` | Required to configure the C++ build |
+| vcstool | any | Checks out the KDL fork and MuJoCo's source (`vcs import < mj_kdl_wrapper.repos`) |
+| CMake | `>=3.19` | Required to configure the C++ build |
 | C++ compiler | C++20-capable | `CMAKE_CXX_STANDARD` is set to 20 |
 | Python | `>=3.12` | Required for the Python package (the default python3 of Ubuntu 24.04) |
 | scikit-build-core | `>=0.11.2` | Python build backend |
@@ -40,22 +40,23 @@ sudo apt update
 sudo apt install \
   cmake g++ git python3-dev python3-pip python3-venv vcstool \
   libeigen3-dev ffmpeg doxygen \
+  libvulkan1 mesa-vulkan-drivers \
   libegl-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
-  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfontconfig-dev
+  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 ```
 
 `doxygen` is only needed for the docs target; `python3-dev`/`python3-venv` only
-for the Python package; `ffmpeg` only for recording. `libegl-dev` is for the render library,
-and the X11, Wayland and GL headers are what MuJoCo's Filament and SDL2 builds use for the
-viewer, which also links `libfontconfig` to list the system fonts; without them `AUTO` leaves those libraries out, and the Python package, which always
-builds both, fails. `vcstool` is also on PyPI (`pip install vcstool`); ROS apt sources
-name it `python3-vcstool`.
+for the Python package; `ffmpeg` only for recording. The render library needs nothing to build
+and a Vulkan driver to run: the GPU's, or `mesa-vulkan-drivers` on a machine without one. The
+last two lines are the headers SDL2 builds the viewer's window with; without them `AUTO` leaves
+the viewer out, and the Python package, which always builds it, fails.
+`vcstool` is also on PyPI (`pip install vcstool`); ROS apt sources name it `python3-vcstool`.
 
 ## C++ (CMake)
 
-A standard CMake project. The default build is self-contained: it builds MuJoCo and the
-Orocos KDL fork that `vcs import` checked out; the robot models ship in `assets/`. No system
-MuJoCo or KDL is ever used.
+A standard CMake project. The default build is self-contained: it downloads the MuJoCo release
+and builds the Orocos KDL fork that `vcs import` checked out; the robot models ship in `assets/`.
+No system MuJoCo or KDL is ever used.
 
 It makes up to three libraries:
 
@@ -71,7 +72,7 @@ It makes up to three libraries:
 git clone https://github.com/vamsikalagaturu/mj_kdl_wrapper.git
 cd mj_kdl_wrapper
 
-# check out the KDL fork and MuJoCo into third_party/
+# check out the KDL fork and MuJoCo's source into third_party/
 vcs import < mj_kdl_wrapper.repos
 
 # configure
@@ -86,14 +87,16 @@ ctest --test-dir build --output-on-failure
 
 What happens during configure/build:
 
-- **MuJoCo** is built from `MJ_KDL_MUJOCO_DIR` (default `third_party/mujoco`, tag `4.0.0`,
-  where `vcs import` puts it) via `ExternalProject` into `build/mujoco`, with Filament for
-  render and Studio for the viewer when those are enabled. Configure stops when the checkout
-  is missing or its `mjVERSION_HEADER` is not 4.0.0. No system paths are searched.
-- **render / viewer** are built when `MJ_KDL_WITH_RENDER` / `MJ_KDL_WITH_VIEWER` allow it
-  (`AUTO`: when EGL, respectively X11, is found); configure prints `render : ON|OFF` and
-  `viewer : ON|OFF`. Filament's materials and Studio's fonts are staged in
-  `build/mujoco_assets`.
+- **MuJoCo** is the 4.2.0 release archive, downloaded into `build/_deps/mujoco_release-src`:
+  `libmujoco`, the Filament renderer `libmujoco_filament`, headers, plugins and materials. Nothing
+  of MuJoCo itself is compiled, and no system paths are searched.
+- **render / viewer** compile the C++ renderer and Studio components the archive leaves out, from
+  `MJ_KDL_MUJOCO_DIR` (default `third_party/mujoco`, tag `4.2.0`, where `vcs import` puts it), plus,
+  for the viewer, ImGui, ImPlot, SDL2 and libwebp, downloaded at the versions that MuJoCo pins.
+  Configure stops when the checkout is missing or its `mjVERSION_HEADER` is not 4.2.0. They are
+  built when `MJ_KDL_WITH_RENDER` / `MJ_KDL_WITH_VIEWER` allow it (`AUTO`: render always, the
+  viewer when X11 is found); configure prints `render : ON|OFF` and
+  `viewer : ON|OFF`.
 - **Orocos KDL** (the secorolab fork) is built from `MJ_KDL_OROCOS_KDL_DIR` (default
   `third_party/orocos_kinematics_dynamics`, where `vcs import` puts it) via
   `ExternalProject` into `build/orocos_kdl_install`. CMake never clones it; configure stops
@@ -112,16 +115,17 @@ cmake --install build
 ```
 
 The install is self-contained. Alongside `libmj_kdl_wrapper.so`, the render and viewer
-libraries when built, their headers, and the `mj_kdl_wrapper` CMake package config, the built
-MuJoCo and Orocos KDL fork are installed into the same prefix:
+libraries when built, their headers, and the `mj_kdl_wrapper` CMake package config, MuJoCo and
+the built Orocos KDL fork are installed into the same prefix:
 
 ```
 <prefix>/lib/libmj_kdl_wrapper.so
 <prefix>/lib/libmj_kdl_render.so             # with render
 <prefix>/lib/libmj_kdl_viewer.so             # with the viewer
 <prefix>/lib/libmujoco.so*
+<prefix>/lib/libmujoco_filament.so           # with render
 <prefix>/lib/mujoco_plugin/...
-<prefix>/lib/mujoco_assets/...               # Filament materials, Studio fonts (render / viewer)
+<prefix>/lib/assets/...                      # Filament materials, Studio fonts (with render)
 <prefix>/lib/liborocos-kdl.so*
 <prefix>/include/mj_kdl_wrapper/...
 <prefix>/include/mujoco/...
@@ -188,8 +192,9 @@ Each dependency has a default source, or can point at something you already have
 
 | To... | Set |
 |-------|-----|
-| Build a MuJoCo 4.0.0 checkout from elsewhere | `-DMJ_KDL_MUJOCO_DIR=~/src/mujoco` |
-| Build MuJoCo once for several build directories | `-DMJ_KDL_MUJOCO_BUILD_DIR=~/.cache/mj_kdl_wrapper/mujoco-build` in each |
+| Use a MuJoCo 4.2.0 source checkout from elsewhere | `-DMJ_KDL_MUJOCO_DIR=~/src/mujoco` |
+| Use an unpacked MuJoCo 4.2.0 release instead of downloading it | `-DFETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE=~/mujoco-4.2.0` |
+| Download MuJoCo and the viewer's libraries once for several build directories | `-DFETCHCONTENT_BASE_DIR=~/.cache/mj_kdl_wrapper/deps` in each |
 | Build the core only | `-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF` |
 | Build a KDL fork checkout from elsewhere | `-DMJ_KDL_OROCOS_KDL_DIR=~/src/orocos_kinematics_dynamics` |
 | Build a different KDL branch/tag | check it out in `third_party/orocos_kinematics_dynamics` |
@@ -230,13 +235,11 @@ the [ROS 2 workflow](ros2.md) shares one KDL across a colcon overlay.
 
 `pip install` builds the extension with the core, render and viewer libraries and bundles the
 secorolab Orocos KDL fork and PyKDL, so Python gets the same viewer (`mjk.Viewer`) and
-recorder (`mjk.VideoRecorder`) as C++. It builds MuJoCo's Filament and Studio archives from
-the `third_party/mujoco` source (`vcs import < mj_kdl_wrapper.repos` first, and the same apt
-headers as the C++ viewer build) and links them against the headers and `libmujoco` of the
-pip `mujoco-core==4.0.0` build requirement, so a process loads one `libmujoco`. The wheel
-depends on `mujoco==4.0.0`, whose shared library and plugins it loads at runtime; MP4
-recording needs ffmpeg on `PATH`. The build is isolated - it does not reuse any C++ build
-tree. Python >= 3.12.
+recorder (`mjk.VideoRecorder`) as C++. It builds as the C++ libraries do, so it needs
+`vcs import < mj_kdl_wrapper.repos` and the viewer's apt headers first. The wheel depends on
+`mujoco==4.2.0` and loads that package's `libmujoco`, Filament renderer and plugins, the same
+files as in the release archive, so a process holds one of each; MP4 recording needs ffmpeg on
+`PATH`. The build is isolated - it does not reuse any C++ build tree. Python >= 3.12.
 
 PyKDL is bundled inside the wheel as a top-level extension module. It imports as
 `PyKDL` but does not appear as a separate package in `pip list` / `uv pip list`.
@@ -299,8 +302,8 @@ Paths / sources:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `MJ_KDL_MUJOCO_DIR` | `third_party/mujoco` | MuJoCo source checkout (`vcs import < mj_kdl_wrapper.repos`), built into `MJ_KDL_MUJOCO_BUILD_DIR`; ignored by a wheel build, which uses pip `mujoco-core` |
-| `MJ_KDL_MUJOCO_BUILD_DIR` | `build/mujoco` | Where MuJoCo is built; builds sharing one compile MuJoCo and Filament once (never two builds into it at the same time) |
+| `MJ_KDL_MUJOCO_DIR` | `third_party/mujoco` | MuJoCo source checkout (`vcs import < mj_kdl_wrapper.repos`) that render and the viewer compile parts of; the core needs none |
+| `FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE` | (empty) | An unpacked MuJoCo release archive to use instead of the download |
 | `MJ_KDL_OROCOS_KDL_DIR` | `third_party/orocos_kinematics_dynamics` | Fork source checkout (`vcs import < mj_kdl_wrapper.repos`), built in place |
 | `MJ_KDL_OROCOS_KDL_INSTALL_DIR` | (empty) | Pre-installed Orocos KDL prefix to consume (skips building and bundling the fork) |
 | `MJ_KDL_OROCOS_KDL_FROM_PACKAGE` | `OFF` | Consume Orocos KDL via `find_package(orocos_kdl)` on `CMAKE_PREFIX_PATH`; skips building and bundling the fork |
@@ -309,8 +312,8 @@ Build toggles:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `MJ_KDL_WITH_RENDER` | `AUTO` | Build `mj_kdl_wrapper::render` (`VideoRecorder`, Filament offscreen rendering): `AUTO` when EGL is found, `ON` requires it, `OFF` never; forced `OFF` in a wheel build |
-| `MJ_KDL_WITH_VIEWER` | `AUTO` | Build `mj_kdl_wrapper::viewer` (MuJoCo Studio window): `AUTO` when X11 is found and render is built, `ON` requires both, `OFF` never; forced `OFF` in a wheel build |
+| `MJ_KDL_WITH_RENDER` | `AUTO` | Build `mj_kdl_wrapper::render` (`VideoRecorder`, Filament offscreen rendering): `AUTO` and `ON` build it, `OFF` does not; `ON` in a wheel build |
+| `MJ_KDL_WITH_VIEWER` | `AUTO` | Build `mj_kdl_wrapper::viewer` (MuJoCo Studio window): `AUTO` when X11 is found and render is built, `ON` requires both, `OFF` never; `ON` in a wheel build |
 | `BUILD_EXAMPLES` | `ON` | Build the `src/examples/ex_*` programs; only with the viewer |
 | `BUILD_TESTS` | `ON` | Build and register GoogleTest tests with CTest |
 | `BUILD_DOCS` | `OFF` | Generate Doxygen HTML docs (`cmake --build build --target docs`) |

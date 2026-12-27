@@ -17,6 +17,10 @@
 namespace ex = mj_kdl_examples;
 namespace fs = std::filesystem;
 
+namespace mj_kdl {
+void state_edited(Env *env); // what the viewer calls; not in the header
+}
+
 static std::string gen3_path() { return ex::find_asset("kinova_gen3/gen3.xml"); }
 
 static mj_kdl::SceneSpec arm_scene(const std::string &mjcf, const std::string &prefix = "")
@@ -216,6 +220,66 @@ TEST_F(InitTest, EnvResetInvokesHookAndSyncsRobot)
         EXPECT_DOUBLE_EQ(s.jnt_trq_cmd[i], 0.0);
         EXPECT_DOUBLE_EQ(env_.data->qfrc_applied[dof(i)], 0.0);
     }
+}
+
+TEST_F(InitTest, PollHoldsATickAndTheNextStepTakesItsAnswer)
+{
+    bool              pause = true;
+    int               polls = 0;
+    std::vector<int>  steps; // what on_step was told, in order
+    mj_kdl::EnvHooks &hooks = env_.hooks[&steps];
+    hooks.on_poll           = [&](mj_kdl::Env *, bool *run) {
+        ++polls;
+        if (pause) *run = false;
+        return true;
+    };
+    hooks.on_step   = [&](mj_kdl::Env *, bool integrate) { steps.push_back(integrate); };
+    const double t0 = env_.data->time;
+
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Paused);
+    // The pause ends before step(): this tick was not computed, so it must not integrate.
+    pause = false;
+    EXPECT_TRUE(mj_kdl::step(&env_));
+    EXPECT_DOUBLE_EQ(env_.data->time, t0);
+    EXPECT_EQ(polls, 1);
+
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Run);
+    pause = true;
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Run) << "a Run handed out stands";
+    EXPECT_EQ(polls, 2);
+    EXPECT_TRUE(mj_kdl::step(&env_));
+    EXPECT_GT(env_.data->time, t0);
+
+    const double t1 = env_.data->time;
+    EXPECT_TRUE(mj_kdl::step(&env_)) << "without a poll() step() polls itself";
+    EXPECT_DOUBLE_EQ(env_.data->time, t1);
+    EXPECT_EQ(polls, 3);
+    EXPECT_EQ(steps, (std::vector<int>{ 0, 1, 0 }));
+
+    pause    = false;
+    s.paused = true;
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Paused) << "every robot is paused";
+
+    hooks.on_poll = [](mj_kdl::Env *, bool *) { return false; };
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Stopped);
+    EXPECT_FALSE(mj_kdl::step(&env_));
+}
+
+TEST_F(InitTest, StateEditReadsBackThenCallsTheHook)
+{
+    int calls          = 0;
+    env_.on_state_edit = [&](mj_kdl::Env *env) {
+        ++calls;
+        EXPECT_DOUBLE_EQ(s.jnt_pos_msr[0], 0.25);
+        EXPECT_FALSE(mj_kdl::scene_add_object(env, small_cube())) << "a rebuild under the hook";
+    };
+    env_.hooks[&calls].on_poll = [&](mj_kdl::Env *env, bool *) {
+        env->data->qpos[env->model->jnt_qposadr[joint(0)]] = 0.25;
+        mj_kdl::state_edited(env);
+        return true;
+    };
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Run);
+    EXPECT_EQ(calls, 1);
 }
 
 TEST_F(InitTest, ResetKeepsARequestedControlMode)

@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <span>
 #include <string_view>
@@ -77,15 +78,16 @@ using NameMap = std::unordered_map<std::string, int, NameHash, std::equal_to<>>;
 struct EnvInternals
 {
     // What the last mj_step1/mj_forward read; its results stay current while the state matches.
-    std::vector<mjtNum>  computed_from;
-    std::vector<mjtNum>  state_now; // kinematics_current's buffer
-    bool                 computed = false;
-    NameMap              names[mjNOBJECT];
-    bool                 adopted       = false; // model/data came from Env::adopt
-    std::uint64_t        model_gen     = 0; // unique per compiled model, so recorders see a rebuild
-    bool                 in_reset_hook = false; // a rebuild would swap the model under the hook
-    mutable std::mutex   overlay_mtx;
-    std::vector<mjvGeom> overlays; // world-space, model independent
+    std::vector<mjtNum>     computed_from;
+    std::vector<mjtNum>     state_now; // kinematics_current's buffer
+    bool                    computed = false;
+    NameMap                 names[mjNOBJECT];
+    bool                    adopted   = false; // model/data came from Env::adopt
+    std::uint64_t           model_gen = 0; // unique per compiled model, so recorders see a rebuild
+    bool                    in_user_hook = false; // a rebuild would swap the model under the hook
+    std::optional<RunState> polled;               // poll()'s answer, until a step() takes it
+    mutable std::mutex      overlay_mtx;
+    std::vector<mjvGeom>    overlays; // world-space, model independent
 };
 
 // Source of EnvInternals::model_gen: process-wide, so no two models ever share a value.
@@ -1100,12 +1102,14 @@ Status init_env(Env *env, const SceneSpec *spec)
 {
     if (!env || !spec) MJ_FAIL("init_env: null env or spec");
 
-    ResetHook on_reset = std::move(env->on_reset);
+    ResetHook on_reset      = std::move(env->on_reset);
+    auto      on_state_edit = std::move(env->on_state_edit);
     cleanup(env);
-    env->on_reset   = std::move(on_reset);
-    env->spec       = *spec;
-    mjModel      *m = nullptr;
-    mjData       *d = nullptr;
+    env->on_reset      = std::move(on_reset);
+    env->on_state_edit = std::move(on_state_edit);
+    env->spec          = *spec;
+    mjModel      *m    = nullptr;
+    mjData       *d    = nullptr;
     SceneResolver resolver;
     if (Status built = build_scene(&m, &d, &env->spec, &resolver); !built) return built;
     bool adopted = false;
@@ -1139,7 +1143,9 @@ void cleanup(Env *env)
     env->scene          = SceneState{};
     env->resolver       = SceneResolver{};
     forget_model(env);
-    env->on_reset = nullptr;
+    env->_impl->polled.reset();
+    env->on_reset      = nullptr;
+    env->on_state_edit = nullptr;
 }
 
 static Status apply_ctrl_modes(
@@ -1648,7 +1654,8 @@ static Status swap_scene(Env *env, mjModel *m, mjData *d)
 Status scene_add_object(Env *env, const SceneObject &obj)
 {
     if (!env) MJ_FAIL("scene_add_object: null env");
-    if (env->_impl->in_reset_hook) MJ_FAIL("scene_add_object: not allowed inside on_reset");
+    if (env->_impl->in_user_hook)
+        MJ_FAIL("scene_add_object: not allowed inside on_reset or on_state_edit");
     env->spec.objects.push_back(obj);
     mjModel *m = nullptr;
     mjData  *d = nullptr;
@@ -1662,7 +1669,8 @@ Status scene_add_object(Env *env, const SceneObject &obj)
 Status reload_scene(Env *env)
 {
     if (!env) MJ_FAIL("reload_scene: null env");
-    if (env->_impl->in_reset_hook) MJ_FAIL("reload_scene: not allowed inside on_reset");
+    if (env->_impl->in_user_hook)
+        MJ_FAIL("reload_scene: not allowed inside on_reset or on_state_edit");
     mjModel *m = nullptr;
     mjData  *d = nullptr;
     if (Status s = build_scene(&m, &d, &env->spec); !s) return s;
@@ -1672,7 +1680,8 @@ Status reload_scene(Env *env)
 Status scene_remove_object(Env *env, const std::string &name)
 {
     if (!env) MJ_FAIL("scene_remove_object: null env");
-    if (env->_impl->in_reset_hook) MJ_FAIL("scene_remove_object: not allowed inside on_reset");
+    if (env->_impl->in_user_hook)
+        MJ_FAIL("scene_remove_object: not allowed inside on_reset or on_state_edit");
     auto &objects = env->spec.objects;
     auto  it      = std::ranges::find(objects, std::string_view(name), &SceneObject::name);
     if (it == objects.end()) MJ_FAIL("scene_remove_object: no object named '" << name << "'");
@@ -2180,25 +2189,37 @@ void set_body_pose(Env *env, const char *body_name, const double pos[3], const d
     for (int k = 0; k < 6; ++k) data->qvel[dadr + k] = 0.0;
 }
 
+RunState poll(Env *env)
+{
+    if (!env || !env->model) return RunState::Run;
+    std::optional<RunState> &polled = env->_impl->polled;
+    // Polling again would use up the viewer's single step, or drop a Run already handed out.
+    if (polled == RunState::Run) return *polled;
+    bool alive = true;
+    bool run   = env->robots.empty() || !std::ranges::all_of(env->robots, &Robot::paused);
+    for_each_hook(env, &EnvHooks::on_poll, [env, &alive, &run](const auto &fn) {
+        if (!fn(env, &run)) alive = false;
+    });
+    polled = !alive ? RunState::Stopped : run ? RunState::Run : RunState::Paused;
+    if (polled == RunState::Paused) {
+        for_each_hook(env, &EnvHooks::on_step, [env](const auto &fn) { fn(env, false); });
+        ensure_kinematics(env);
+    }
+    return *polled;
+}
+
 bool step(Env *env)
 {
     if (!env || !env->model) return true;
-    bool running   = true;
-    bool integrate = true;
-    for_each_hook(env, &EnvHooks::on_step, [env, &running, &integrate](const auto &fn) {
-        if (!fn(env, &integrate)) running = false;
-    });
-    if (!running) return false;
-    const bool all_paused =
-      !env->robots.empty() && std::ranges::all_of(env->robots, &Robot::paused);
-    if (integrate && !all_paused) {
-        begin_step(env);
-        mj_step2(env->model, env->data);
-        env->_impl->computed = false;
-        begin_step(env);
-    } else {
-        ensure_kinematics(env);
-    }
+    const RunState state = env->_impl->polled ? *env->_impl->polled : poll(env);
+    env->_impl->polled.reset();
+    if (state == RunState::Stopped) return false;
+    if (state == RunState::Paused) return true;
+    for_each_hook(env, &EnvHooks::on_step, [env](const auto &fn) { fn(env, true); });
+    begin_step(env);
+    mj_step2(env->model, env->data);
+    env->_impl->computed = false;
+    begin_step(env);
     return true;
 }
 
@@ -2245,6 +2266,26 @@ static void read_scene(Env *env)
         ++slot.seq;
     }
 }
+
+static void read_measurements(Env *env)
+{
+    ensure_kinematics(env);
+    for (Robot *r : env->robots) read_robot(r);
+    read_scene(env);
+}
+
+// Set while Env::on_reset or Env::on_state_edit runs, cleared even if it throws.
+class InUserHook
+{
+  public:
+    explicit InUserHook(Env *env) : flag_(env->_impl->in_user_hook) { flag_ = true; }
+    ~InUserHook() { flag_ = false; }
+    InUserHook(const InUserHook &)            = delete;
+    InUserHook &operator=(const InUserHook &) = delete;
+
+  private:
+    bool &flag_;
+};
 
 /* What reset() restores. Each part's runtime state lives in one struct that is assigned afresh,
  * so a field added to it is reset without a line here; a part handed to reset_parts() without a
@@ -2322,18 +2363,20 @@ ResetInfo reset(Env *env, const ResetOptions *options)
     ctx.options = options;
     ctx.info    = &info;
     if (env->on_reset) {
-        struct Leave
-        {
-            bool &flag;
-            ~Leave() { flag = false; }
-        } leave{ env->_impl->in_reset_hook = true };
+        const InUserHook in_hook(env);
         env->on_reset(&ctx);
     }
-
-    ensure_kinematics(env);
-    for (Robot *r : env->robots) read_robot(r);
-    read_scene(env);
+    read_measurements(env);
     return info;
+}
+
+// Also called by the viewer, which declares it itself.
+void state_edited(Env *env)
+{
+    read_measurements(env);
+    if (!env->on_state_edit) return;
+    const InUserHook in_hook(env);
+    env->on_state_edit(env);
 }
 
 static Status switch_group(Env *env, int robot, CtrlMode mode)

@@ -50,7 +50,7 @@ sudo apt install \
   libeigen3-dev ffmpeg
 ```
 
-For the render and viewer libraries add `libegl-dev` and the X11, Wayland and GL headers of
+For the render and viewer libraries add the Vulkan packages and the X11, Wayland and GL headers of
 the [standalone guide](standalone.md#system-packages); `camera_ros` needs only the core.
 
 ROS 2 (**Jazzy** or **Lyrical**) and `colcon` (via
@@ -77,8 +77,8 @@ source /opt/ros/jazzy/setup.bash
 colcon build --packages-select orocos_kdl --cmake-args -DENABLE_TESTS=OFF
 source install/setup.bash
 
-# 2. Build the wrapper against it (no clone, no rebuild, no bundling); MuJoCo is built from
-#    the imported source, which is outside the wrapper's own third_party/
+# 2. Build the wrapper against it (no clone, no rebuild, no bundling); the imported MuJoCo
+#    source, for render and the viewer, is outside the wrapper's own third_party/
 colcon build --packages-select mj_kdl_wrapper \
   --cmake-args -DMJ_KDL_OROCOS_KDL_FROM_PACKAGE=ON \
                -DMJ_KDL_MUJOCO_DIR="${PWD}/src/third_party/mujoco" \
@@ -87,9 +87,10 @@ source install/setup.bash
 ```
 
 Result: `mj_kdl_wrapper` links `install/orocos_kdl/lib/liborocos-kdl.so` and ships
-no KDL of its own; there is exactly one KDL in the overlay. Its install carries the MuJoCo it
-built (`libmujoco`, headers, plugins). Add `-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF`
-to build the core only, as CI does.
+no KDL of its own; there is exactly one KDL in the overlay. Its install carries the MuJoCo
+release it uses (libraries, headers, plugins). Add
+`-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF` to build the core only, as CI does; that
+needs no MuJoCo source.
 
 The wrapper checkout carries a `third_party/COLCON_IGNORE`, so a fork imported into its
 own `third_party/` for standalone builds is never picked up as a duplicate workspace
@@ -138,7 +139,7 @@ is still needed. A consuming ROS package declares the dependencies in its own `p
 
 `rclpy` is only importable from the interpreter ROS 2 was built against (the
 system Python). Create the venv with `--system-site-packages` so it can import the
-system `rclpy` while keeping the wheel and its pinned `mujoco==4.0.0` inside the
+system `rclpy` while keeping the wheel and its pinned `mujoco==4.2.0` inside the
 venv (the wheel needs Python >= 3.12):
 
 ```bash

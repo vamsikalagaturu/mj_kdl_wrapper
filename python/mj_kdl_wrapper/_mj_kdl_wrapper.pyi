@@ -30,6 +30,13 @@ class LogLevel(_Enum):
     NONE: ClassVar[LogLevel]
 
 
+class RunState(_Enum):
+    """What Env.poll() says of the tick: compute and step, hold, or end the loop."""
+    Run: ClassVar[RunState]
+    Paused: ClassVar[RunState]
+    Stopped: ClassVar[RunState]
+
+
 class AttachKind(_Enum):
     World: ClassVar[AttachKind]
     Body: ClassVar[AttachKind]
@@ -347,8 +354,11 @@ class Env:
     """The simulation: compiled scene and its robots. The loop is update() (read every robot,
     apply its commands), then step(); Viewer shows it, VideoRecorder records or renders it."""
     on_reset: Optional[Callable[[ResetContext], None]]
-    """Called by reset() after every robot is re-seeded; its exception comes out of reset() or
-    step()."""
+    """Called by reset() after every robot is re-seeded; its exception comes out of reset(),
+    poll() or step()."""
+    on_state_edit: Optional[Callable[[], None]]
+    """Called when a user loads a frame of the viewer's history or edits its State panel; its
+    exception comes out of poll() or step()."""
     @property
     def spec(self) -> SceneSpec:
         """A copy of the SceneSpec the Env runs, with objects added or removed since build()."""
@@ -396,6 +406,9 @@ class Env:
         """create_robot_from_chain by ElementRef: joints are Joint references in chain order."""
     def resolve(self, ref: ElementRef) -> str:
         """The MuJoCo name ref has in this scene; raises naming ref when it does not resolve."""
+    def poll(self) -> RunState:
+        """Open a tick: carry out the viewer's actions and say whether it runs. The step() after
+        it takes the answer; a step() without one polls itself."""
     def step(self) -> bool:
         """Advance one timestep. step() never sleeps."""
     def update(self) -> None:

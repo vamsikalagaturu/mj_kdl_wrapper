@@ -34,7 +34,8 @@ enum class VideoResolution {
  * snapshot of the Env's state, its overlay geoms, cam and opt on the caller's thread and return,
  * so a control loop pays for the snapshot, not the render.
  *
- * Requirements: a GPU with EGL (or Filament's software rasterizer) and ffmpeg in PATH.
+ * Requirements: a Vulkan driver (without a GPU, Mesa's software one: apt mesa-vulkan-drivers)
+ * and, for MP4, ffmpeg in PATH.
  *
  * Typical usage:
  *

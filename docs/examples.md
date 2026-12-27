@@ -296,5 +296,5 @@ the same recorder, `mjk.VideoRecorder` (see the Python API guide).
 ./build/src/examples/ex_achd_pick_place --record pick.mp4   # 720p, default achd_pick_place.mp4
 ```
 
-**Requires:** the render library (`MJ_KDL_WITH_RENDER`, `AUTO` by default; needs `libegl-dev`)
-and `ffmpeg` in `PATH`.
+**Requires:** the render library (`MJ_KDL_WITH_RENDER`, `AUTO` by default), a Vulkan driver
+(without a GPU: apt `mesa-vulkan-drivers`) and `ffmpeg` in `PATH`.

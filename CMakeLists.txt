@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 
 include(cmake/Versions.cmake)
 
@@ -21,19 +21,12 @@ elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
     set(_MJ_KDL_CACHE_ROOT "$ENV{HOME}/.cache/mj_kdl_wrapper")
 endif()
 
-# MuJoCo is built from the source checkout `vcs import < mj_kdl_wrapper.repos` places here: the
-# release archive ships neither the Filament renderer nor the Studio libraries as libraries.
+# The checkout `vcs import < mj_kdl_wrapper.repos` places here. Render and the viewer compile its
+# C++ renderer and Studio sources, which the release archive leaves out; the core needs none.
 set(
   MJ_KDL_MUJOCO_DIR "${CMAKE_SOURCE_DIR}/third_party/mujoco"
   CACHE PATH
   "MuJoCo source checkout"
-)
-# Builds that point here share one MuJoCo build, so the pinned MuJoCo and Filament compile once;
-# two builds must never run into it at the same time.
-set(
-  MJ_KDL_MUJOCO_BUILD_DIR "${CMAKE_BINARY_DIR}/mujoco"
-  CACHE PATH
-  "MuJoCo build directory"
 )
 
 # Only the secorolab fork is used; a system liborocos-kdl never is.
@@ -57,23 +50,16 @@ option(
   OFF
 )
 
-# AUTO builds a component when the system libraries it needs are found; the viewer needs render.
+# AUTO builds a component when the system libraries it needs are found (render needs none); the
+# viewer needs render.
 set(MJ_KDL_WITH_RENDER "AUTO" CACHE STRING "Build the render target: AUTO, ON, or OFF")
 set_property(CACHE MJ_KDL_WITH_RENDER PROPERTY STRINGS AUTO ON OFF)
 set(MJ_KDL_WITH_VIEWER "AUTO" CACHE STRING "Build the viewer target: AUTO, ON, or OFF")
 set_property(CACHE MJ_KDL_WITH_VIEWER PROPERTY STRINGS AUTO ON OFF)
 
-set(MJ_KDL_RENDER_ENABLED OFF)
-if(NOT MJ_KDL_WITH_RENDER STREQUAL "OFF")
-    # Filament renders headless through EGL.
-    if(MJ_KDL_WITH_RENDER STREQUAL "AUTO")
-        find_package(OpenGL QUIET COMPONENTS EGL)
-    else()
-        find_package(OpenGL REQUIRED COMPONENTS EGL)
-    endif()
-    if(OpenGL_EGL_FOUND)
-        set(MJ_KDL_RENDER_ENABLED ON)
-    endif()
+set(MJ_KDL_RENDER_ENABLED ON)
+if(MJ_KDL_WITH_RENDER STREQUAL "OFF")
+    set(MJ_KDL_RENDER_ENABLED OFF)
 endif()
 
 set(MJ_KDL_VIEWER_ENABLED OFF)
@@ -81,199 +67,158 @@ if(NOT MJ_KDL_WITH_VIEWER STREQUAL "OFF")
     if(MJ_KDL_WITH_VIEWER STREQUAL "ON" AND NOT MJ_KDL_RENDER_ENABLED)
         message(FATAL_ERROR "MJ_KDL_WITH_VIEWER=ON needs the render target (MJ_KDL_WITH_RENDER)")
     endif()
-    # SDL2, which MuJoCo builds statically, opens its window through X11; the Style Editor lists
-    # the system fonts through fontconfig.
+    # SDL2, linked statically, opens its window through X11.
     if(MJ_KDL_WITH_VIEWER STREQUAL "AUTO")
         find_package(X11 QUIET)
-        find_package(Fontconfig QUIET)
     else()
         find_package(X11 REQUIRED)
-        find_package(Fontconfig REQUIRED)
     endif()
-    if(X11_FOUND AND Fontconfig_FOUND AND MJ_KDL_RENDER_ENABLED)
+    if(X11_FOUND AND MJ_KDL_RENDER_ENABLED)
         set(MJ_KDL_VIEWER_ENABLED ON)
     endif()
 endif()
 message(STATUS "render : ${MJ_KDL_RENDER_ENABLED} (MJ_KDL_WITH_RENDER=${MJ_KDL_WITH_RENDER})")
 message(STATUS "viewer : ${MJ_KDL_VIEWER_ENABLED} (MJ_KDL_WITH_VIEWER=${MJ_KDL_WITH_VIEWER})")
 
-if(DEFINED SKBUILD)
-# A wheel links the libmujoco and headers of the pip mujoco-core package (a build requirement),
-# the same library it loads at runtime through $ORIGIN/../mujoco.
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
-execute_process(
-  COMMAND "${Python3_EXECUTABLE}" -c "import mujoco, os; print(os.path.dirname(mujoco.__file__))"
-  OUTPUT_VARIABLE MUJOCO_LIB_DIR
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  COMMAND_ERROR_IS_FATAL ANY
+include(FetchContent)
+# SDL2 and webp take their options from plain variables.
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+# MuJoCo's release archive: libmujoco, the Filament renderer, headers, plugins and assets.
+# FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE names an unpacked one to use instead of the download.
+# A wheel links it too and loads the same libraries from the mujoco package ($ORIGIN/../mujoco).
+if(NOT DEFINED MJ_KDL_MUJOCO_SHA256_${CMAKE_SYSTEM_PROCESSOR})
+    message(FATAL_ERROR "MuJoCo publishes no Linux release for ${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+set(_mj_kdl_mujoco_url "https://github.com/google-deepmind/mujoco/releases/download")
+string(APPEND _mj_kdl_mujoco_url "/${MJ_KDL_MUJOCO_VERSION}/mujoco-${MJ_KDL_MUJOCO_VERSION}")
+string(APPEND _mj_kdl_mujoco_url "-linux-${CMAKE_SYSTEM_PROCESSOR}.tar.gz")
+FetchContent_Declare(mujoco_release
+  URL      "${_mj_kdl_mujoco_url}"
+  URL_HASH "SHA256=${MJ_KDL_MUJOCO_SHA256_${CMAKE_SYSTEM_PROCESSOR}}"
 )
+FetchContent_MakeAvailable(mujoco_release)
+
+set(MUJOCO_LIB_DIR "${mujoco_release_SOURCE_DIR}/lib")
+set(MJ_KDL_MUJOCO_PLUGIN_DIR "${mujoco_release_SOURCE_DIR}/bin/mujoco_plugin")
 set(_MJ_KDL_MUJOCO_LIB "${MUJOCO_LIB_DIR}/libmujoco.so.${MJ_KDL_MUJOCO_VERSION}")
 if(NOT EXISTS "${_MJ_KDL_MUJOCO_LIB}")
-    message(FATAL_ERROR "The mujoco package at ${MUJOCO_LIB_DIR} is not MuJoCo "
-      "${MJ_KDL_MUJOCO_VERSION} (no libmujoco.so.${MJ_KDL_MUJOCO_VERSION}).")
+    message(FATAL_ERROR "No MuJoCo ${MJ_KDL_MUJOCO_VERSION} at ${mujoco_release_SOURCE_DIR}")
 endif()
 add_library(mujoco::mujoco SHARED IMPORTED GLOBAL)
 set_target_properties(mujoco::mujoco PROPERTIES
   IMPORTED_LOCATION "${_MJ_KDL_MUJOCO_LIB}"
   IMPORTED_SONAME "libmujoco.so.${MJ_KDL_MUJOCO_VERSION}"
-  INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_LIB_DIR}/include"
+  INTERFACE_INCLUDE_DIRECTORIES "${mujoco_release_SOURCE_DIR}/include"
 )
-# Importing mujoco registers its plugins, so the wrapper never loads any itself.
-set(MJ_KDL_MUJOCO_PLUGIN_DIR "")
-message(STATUS "MuJoCo : pip package ${MUJOCO_LIB_DIR}")
-endif()
-
-# The source build supplies libmujoco to a C++ build, and the Filament and Studio archives to
-# both; a wheel takes only the archives and links them against the pip package's libmujoco,
-# the same 4.0.1 library, so a process never loads two.
-if(NOT DEFINED SKBUILD OR MJ_KDL_RENDER_ENABLED)
-if(NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR
-      "No MuJoCo source at ${MJ_KDL_MUJOCO_DIR}. Run 'vcs import < mj_kdl_wrapper.repos' "
-      "or point MJ_KDL_MUJOCO_DIR at a MuJoCo ${MJ_KDL_MUJOCO_VERSION} checkout.")
-endif()
-file(STRINGS "${MJ_KDL_MUJOCO_DIR}/include/mujoco/mujoco.h" MUJOCO_VERSION_HEADER_LINE
-     REGEX "^#define mjVERSION_HEADER ")
-string(REGEX REPLACE ".*mjVERSION_HEADER +([0-9]+).*" "\\1" MUJOCO_VERSION_HEADER
-       "${MUJOCO_VERSION_HEADER_LINE}")
-if(NOT MUJOCO_VERSION_HEADER STREQUAL "${MJ_KDL_MUJOCO_VERSION_HEADER}")
-    message(FATAL_ERROR
-      "mj_kdl_wrapper requires MuJoCo ${MJ_KDL_MUJOCO_VERSION} "
-      "(mjVERSION_HEADER ${MJ_KDL_MUJOCO_VERSION_HEADER}), "
-      "but found ${MUJOCO_VERSION_HEADER} at ${MJ_KDL_MUJOCO_DIR}")
-endif()
-
-# MuJoCo's CMake expects to be the top-level project (its dependency includes resolve through
-# CMAKE_SOURCE_DIR), so it is built as one, as MuJoCo's own Python build does: a host build whose
-# static Filament and Studio archives are imported below by the list python/mujoco/CMakeLists.txt
-# links them with.
-include(ExternalProject)
-set(_MJ_KDL_MUJOCO_BIN "${MJ_KDL_MUJOCO_BUILD_DIR}")
-set(_MJ_KDL_MUJOCO_ARCHIVE_DIR "${_MJ_KDL_MUJOCO_BIN}/lib")
-
-set(_mj_kdl_mujoco_targets)
-set(_mj_kdl_mujoco_byproducts)
-if(NOT DEFINED SKBUILD)
-    set(MUJOCO_LIB_DIR "${_MJ_KDL_MUJOCO_ARCHIVE_DIR}")
-    set(MJ_KDL_MUJOCO_PLUGIN_DIR "${MUJOCO_LIB_DIR}/mujoco_plugin")
-    set(_MJ_KDL_MUJOCO_LIB "${MUJOCO_LIB_DIR}/libmujoco.so.${MJ_KDL_MUJOCO_VERSION}")
-    list(APPEND _mj_kdl_mujoco_targets mujoco actuator sensor sdf_plugin)
-    list(APPEND _mj_kdl_mujoco_byproducts "${_MJ_KDL_MUJOCO_LIB}")
-    foreach(_plugin actuator sensor sdf_plugin)
-        list(APPEND _mj_kdl_mujoco_byproducts "${MJ_KDL_MUJOCO_PLUGIN_DIR}/lib${_plugin}.so")
-    endforeach()
-endif()
-# In link order: each archive comes before the ones it needs.
-set(_mj_kdl_filament_archives
-  mujoco_filament dear_imgui filament backend image ktxreader utils math bluegl bluevk filabridge
-  filaflat filamat matlang shaders smol-v glslang SPIRV SPIRV-Tools SPIRV-Tools-opt basis_encoder
-  basis_transcoder zstd z
-)
-set(_mj_kdl_platform_archives
-  mujoco_studio_platform dear_imgui_SDL2 dear_imgui_OpenGL3 dear_imgui_stdlib implot SDL2
-  webp sharpyuv
-)
-if(MJ_KDL_RENDER_ENABLED)
-    list(APPEND _mj_kdl_mujoco_targets mujoco_filament mujoco_filament_assets)
-    foreach(_archive IN LISTS _mj_kdl_filament_archives)
-        list(APPEND _mj_kdl_mujoco_byproducts "${_MJ_KDL_MUJOCO_ARCHIVE_DIR}/lib${_archive}.a")
-    endforeach()
-endif()
-if(MJ_KDL_VIEWER_ENABLED)
-    # webp writes Save Screenshot's file, as in Studio's own app.
-    list(APPEND _mj_kdl_mujoco_targets mujoco_studio_platform mujoco_studio_assets webp)
-    foreach(_archive IN LISTS _mj_kdl_platform_archives)
-        list(APPEND _mj_kdl_mujoco_byproducts "${_MJ_KDL_MUJOCO_ARCHIVE_DIR}/lib${_archive}.a")
-    endforeach()
-endif()
-set(_mj_kdl_mujoco_build_command ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release)
-foreach(_target IN LISTS _mj_kdl_mujoco_targets)
-    list(APPEND _mj_kdl_mujoco_build_command --target ${_target})
-endforeach()
-
-ExternalProject_Add(mujoco_ep
-  DOWNLOAD_COMMAND ""
-  SOURCE_DIR       "${MJ_KDL_MUJOCO_DIR}"
-  BINARY_DIR       "${_MJ_KDL_MUJOCO_BIN}"
-  CMAKE_ARGS
-    -DCMAKE_BUILD_TYPE=Release
-    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
-    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
-    -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
-    -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
-    -DUSE_STATIC_LIBCXX=OFF
-    -DMUJOCO_BUILD_EXAMPLES=OFF
-    -DMUJOCO_BUILD_SIMULATE=OFF
-    -DMUJOCO_BUILD_TESTS=OFF
-    -DMUJOCO_TEST_PYTHON_UTIL=OFF
-    -DMUJOCO_USE_FILAMENT=${MJ_KDL_RENDER_ENABLED}
-    -DMUJOCO_BUILD_STUDIO=${MJ_KDL_VIEWER_ENABLED}
-  BUILD_COMMAND    ${_mj_kdl_mujoco_build_command}
-  INSTALL_COMMAND  ""
-  # The host build's own dependency tracking decides what to rebuild.
-  BUILD_ALWAYS     TRUE
-  BUILD_BYPRODUCTS ${_mj_kdl_mujoco_byproducts}
-)
-
-set(_MJ_KDL_MUJOCO_DEPS "${_MJ_KDL_MUJOCO_BIN}/_deps")
-if(NOT DEFINED SKBUILD)
-    add_library(mujoco::mujoco SHARED IMPORTED GLOBAL)
-    set_target_properties(mujoco::mujoco PROPERTIES
-      IMPORTED_LOCATION "${_MJ_KDL_MUJOCO_LIB}"
-      IMPORTED_SONAME "libmujoco.so.${MJ_KDL_MUJOCO_VERSION}"
-      INTERFACE_INCLUDE_DIRECTORIES "${MJ_KDL_MUJOCO_DIR}/include"
-    )
-    add_dependencies(mujoco::mujoco mujoco_ep)
-endif()
+message(STATUS "MuJoCo : ${mujoco_release_SOURCE_DIR}")
 
 if(MJ_KDL_RENDER_ENABLED)
-    set(_mj_kdl_filament_includes
-      "${MJ_KDL_MUJOCO_DIR}/include"
-      "${MJ_KDL_MUJOCO_DIR}/src"
-      "${_MJ_KDL_MUJOCO_DEPS}/filament-src/libs/math/include"
-    )
-    # The host build fetches these; made up front so the targets' paths exist at configure time.
-    file(MAKE_DIRECTORY ${_mj_kdl_filament_includes})
-    set(_mj_kdl_filament_links)
-    foreach(_archive IN LISTS _mj_kdl_filament_archives)
-        add_library(mujoco::dep::${_archive} STATIC IMPORTED GLOBAL)
-        set_target_properties(mujoco::dep::${_archive} PROPERTIES
-          IMPORTED_LOCATION "${_MJ_KDL_MUJOCO_ARCHIVE_DIR}/lib${_archive}.a")
-        add_dependencies(mujoco::dep::${_archive} mujoco_ep)
-        list(APPEND _mj_kdl_filament_links mujoco::dep::${_archive})
-    endforeach()
-    add_library(mujoco::filament INTERFACE IMPORTED GLOBAL)
+    if(NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+          "No MuJoCo source at ${MJ_KDL_MUJOCO_DIR}. Run 'vcs import < mj_kdl_wrapper.repos', "
+          "point MJ_KDL_MUJOCO_DIR at a MuJoCo ${MJ_KDL_MUJOCO_VERSION} checkout, or build the "
+          "core only with -DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF.")
+    endif()
+    file(STRINGS "${MJ_KDL_MUJOCO_DIR}/include/mujoco/mujoco.h" MUJOCO_VERSION_HEADER_LINE
+         REGEX "^#define mjVERSION_HEADER ")
+    string(REGEX REPLACE ".*mjVERSION_HEADER +([0-9]+).*" "\\1" MUJOCO_VERSION_HEADER
+           "${MUJOCO_VERSION_HEADER_LINE}")
+    if(NOT MUJOCO_VERSION_HEADER STREQUAL "${MJ_KDL_MUJOCO_VERSION_HEADER}")
+        message(FATAL_ERROR
+          "mj_kdl_wrapper requires MuJoCo ${MJ_KDL_MUJOCO_VERSION} "
+          "(mjVERSION_HEADER ${MJ_KDL_MUJOCO_VERSION_HEADER}), but found "
+          "${MUJOCO_VERSION_HEADER} at ${MJ_KDL_MUJOCO_DIR}. "
+          "Run 'vcs import < mj_kdl_wrapper.repos'.")
+    endif()
+
+    add_library(mujoco::filament SHARED IMPORTED GLOBAL)
     set_target_properties(mujoco::filament PROPERTIES
-      INTERFACE_INCLUDE_DIRECTORIES "${_mj_kdl_filament_includes}"
-      INTERFACE_LINK_LIBRARIES "${_mj_kdl_filament_links};mujoco::mujoco;pthread;dl;rt"
+      IMPORTED_LOCATION "${MUJOCO_LIB_DIR}/libmujoco_filament.so"
+      INTERFACE_LINK_LIBRARIES mujoco::mujoco
     )
+
+    # libmujoco_filament and MuJoCo's Python modules hold classes of the same names as the static
+    # libraries below, built with another C++ library; render and the viewer link with this to
+    # keep theirs inside, or the loader could mix the two.
+    set(_MJ_KDL_HIDE_STATIC "LINKER:--exclude-libs,ALL")
+
+    file(GLOB _mj_kdl_renderer_sources "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/*.cc")
+    list(FILTER _mj_kdl_renderer_sources EXCLUDE REGEX "/imgui_bridge\\.cc$")
+    add_library(mj_kdl_mujoco_renderer STATIC ${_mj_kdl_renderer_sources})
+    set_target_properties(mj_kdl_mujoco_renderer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(mj_kdl_mujoco_renderer SYSTEM PUBLIC "${MJ_KDL_MUJOCO_DIR}/src")
+    target_link_libraries(mj_kdl_mujoco_renderer PUBLIC mujoco::filament)
 endif()
 
 if(MJ_KDL_VIEWER_ENABLED)
-    set(_mj_kdl_platform_includes
-      "${MJ_KDL_MUJOCO_DIR}"
-      "${_MJ_KDL_MUJOCO_DEPS}/dear_imgui-src"
-      "${_MJ_KDL_MUJOCO_DEPS}/implot-src"
-      "${_MJ_KDL_MUJOCO_DEPS}/sdl2-build/include/SDL2"
-      "${_MJ_KDL_MUJOCO_DEPS}/sdl2-build/include-config-release/SDL2"
-      "${_MJ_KDL_MUJOCO_DEPS}/libwebp-src/src"
-    )
-    file(MAKE_DIRECTORY ${_mj_kdl_platform_includes})
-    set(_mj_kdl_platform_links)
-    foreach(_archive IN LISTS _mj_kdl_platform_archives)
-        add_library(mujoco::dep::${_archive} STATIC IMPORTED GLOBAL)
-        set_target_properties(mujoco::dep::${_archive} PROPERTIES
-          IMPORTED_LOCATION "${_MJ_KDL_MUJOCO_ARCHIVE_DIR}/lib${_archive}.a")
-        add_dependencies(mujoco::dep::${_archive} mujoco_ep)
-        list(APPEND _mj_kdl_platform_links mujoco::dep::${_archive})
+    # At the commits MuJoCo pins: libmujoco_filament's ImGui draws in the viewer's context, so
+    # the two must be the same version.
+    foreach(_dep dear_imgui:ocornut/imgui implot:epezent/implot sdl2:libsdl-org/SDL
+            libwebp:webmproject/libwebp)
+        string(REPLACE ":" ";" _dep "${_dep}")
+        list(GET _dep 0 _name)
+        list(GET _dep 1 _repo)
+        file(READ "${MJ_KDL_MUJOCO_DIR}/cmake/third_party_deps/${_name}.cmake" _pin)
+        if(NOT _pin MATCHES "set\\(MUJOCO_DEP_VERSION_${_name}[ \n]+([^ \n]+)")
+            message(FATAL_ERROR "No ${_name} version in MuJoCo ${MJ_KDL_MUJOCO_VERSION}")
+        endif()
+        # SOURCE_SUBDIR names nothing, so this only downloads; add_subdirectory() below adds the
+        # ones with a CMake project, without their install rules.
+        FetchContent_Declare(${_name}
+          URL           "https://github.com/${_repo}/archive/${CMAKE_MATCH_1}.tar.gz"
+          SOURCE_SUBDIR none
+        )
+        FetchContent_MakeAvailable(${_name})
     endforeach()
-    add_library(mujoco::platform INTERFACE IMPORTED GLOBAL)
-    set_target_properties(mujoco::platform PROPERTIES
-      INTERFACE_INCLUDE_DIRECTORIES "${_mj_kdl_platform_includes}"
-      INTERFACE_LINK_LIBRARIES "${_mj_kdl_platform_links};mujoco::filament"
+
+    function(mj_kdl_add_viewer_dependencies)
+        set(CMAKE_POLICY_VERSION_MINIMUM 3.16)
+        set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+        set(BUILD_SHARED_LIBS OFF)
+        set(SDL_SHARED OFF)
+        set(SDL_STATIC ON)
+        set(SDL_TEST OFF)
+        set(SDL_AUDIO OFF)
+        add_subdirectory("${sdl2_SOURCE_DIR}" "${sdl2_BINARY_DIR}" EXCLUDE_FROM_ALL)
+        add_subdirectory("${libwebp_SOURCE_DIR}" "${libwebp_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    endfunction()
+    mj_kdl_add_viewer_dependencies()
+
+    set(_mj_kdl_studio_sources)
+    foreach(_dir hal io render sim ux)
+        file(GLOB _sources "${MJ_KDL_MUJOCO_DIR}/studio/${_dir}/*.cc")
+        list(APPEND _mj_kdl_studio_sources ${_sources})
+    endforeach()
+    # Linux takes the zenity file dialog.
+    list(FILTER _mj_kdl_studio_sources EXCLUDE REGEX "(_test|_win|/file_dialog)\\.cc$")
+    add_library(mj_kdl_mujoco_studio STATIC
+      ${_mj_kdl_studio_sources}
+      "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/imgui_bridge.cc"
+      "${dear_imgui_SOURCE_DIR}/imgui.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_demo.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_draw.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_tables.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_widgets.cpp"
+      "${dear_imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp"
+      "${dear_imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp"
+      "${implot_SOURCE_DIR}/implot.cpp"
+      "${implot_SOURCE_DIR}/implot_demo.cpp"
+      "${implot_SOURCE_DIR}/implot_items.cpp"
     )
-endif()
-message(STATUS "MuJoCo : ${MJ_KDL_MUJOCO_DIR} -> ${_MJ_KDL_MUJOCO_BIN}")
+    set_target_properties(mj_kdl_mujoco_studio PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    # Before the release's own copies of the ImGui headers.
+    target_include_directories(mj_kdl_mujoco_studio SYSTEM BEFORE PUBLIC
+      "${MJ_KDL_MUJOCO_DIR}"
+      "${dear_imgui_SOURCE_DIR}"
+      "${implot_SOURCE_DIR}"
+    )
+    # webp writes Save Screenshot's file, as in Studio's own app.
+    target_link_libraries(mj_kdl_mujoco_studio PUBLIC
+      mj_kdl_mujoco_renderer SDL2::SDL2-static webp)
 endif()
 
 include(ExternalProject)
@@ -403,12 +348,9 @@ target_link_libraries(mj_kdl_wrapper PUBLIC
 target_link_options(mj_kdl_wrapper PUBLIC "LINKER:--disable-new-dtags")
 set_property(TARGET mj_kdl_wrapper APPEND PROPERTY BUILD_RPATH "${MUJOCO_LIB_DIR}")
 
-# The ExternalProjects' headers and libraries exist only after their build steps.
+# The KDL ExternalProject's headers and library exist only after its build step.
 if(TARGET orocos_kdl_ep)
     add_dependencies(mj_kdl_wrapper orocos_kdl_ep)
-endif()
-if(TARGET mujoco_ep)
-    add_dependencies(mj_kdl_wrapper mujoco_ep)
 endif()
 
 target_compile_options(mj_kdl_wrapper PRIVATE -Wall -Wextra -Wpedantic)
@@ -418,27 +360,21 @@ target_compile_definitions(mj_kdl_wrapper PRIVATE
 # dladdr() finds a mujoco_plugin directory installed next to the library.
 target_link_libraries(mj_kdl_wrapper PRIVATE ${CMAKE_DL_LIBS})
 
-# Filament's materials (and Studio's fonts, for the viewer) are read at runtime from
-# mujoco_assets next to the render library; see register_asset_providers() in src/render.cpp.
-set(MJ_KDL_RENDER_ASSETS_DIR "${CMAKE_CURRENT_BINARY_DIR}/mujoco_assets")
+# Read at runtime from the assets directory next to the library that asks: libmujoco_filament for
+# its materials, the viewer library for Studio's fonts.
+set(_MJ_KDL_MUJOCO_ASSETS "${mujoco_release_SOURCE_DIR}/bin/assets")
+file(GLOB _MJ_KDL_STUDIO_FONTS "${_MJ_KDL_MUJOCO_ASSETS}/*.ttf")
 
 if(MJ_KDL_RENDER_ENABLED)
     add_library(mj_kdl_render SHARED src/render.cpp)
     add_library(mj_kdl_wrapper::render ALIAS mj_kdl_render)
     set_target_properties(mj_kdl_render PROPERTIES EXPORT_NAME render)
     target_link_libraries(mj_kdl_render PUBLIC mj_kdl_wrapper)
-    target_link_libraries(mj_kdl_render PRIVATE mujoco::filament ${CMAKE_DL_LIBS})
+    target_link_libraries(mj_kdl_render PRIVATE
+      $<BUILD_INTERFACE:mj_kdl_mujoco_renderer> ${CMAKE_DL_LIBS})
+    target_link_options(mj_kdl_render PRIVATE "${_MJ_KDL_HIDE_STATIC}")
     target_compile_options(mj_kdl_render PRIVATE -Wall -Wextra -Wpedantic)
     set_property(TARGET mj_kdl_render APPEND PROPERTY BUILD_RPATH "${MUJOCO_LIB_DIR}")
-
-    add_custom_target(mj_kdl_render_assets
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${MJ_KDL_RENDER_ASSETS_DIR}"
-      COMMAND ${CMAKE_COMMAND} -E copy_directory
-              "${_MJ_KDL_MUJOCO_BIN}/src/render/filament/assets" "${MJ_KDL_RENDER_ASSETS_DIR}"
-      DEPENDS mujoco_ep
-      COMMENT "Staging Filament assets into ${MJ_KDL_RENDER_ASSETS_DIR}"
-    )
-    add_dependencies(mj_kdl_render mj_kdl_render_assets)
 endif()
 
 if(MJ_KDL_VIEWER_ENABLED)
@@ -446,17 +382,11 @@ if(MJ_KDL_VIEWER_ENABLED)
     add_library(mj_kdl_wrapper::viewer ALIAS mj_kdl_viewer)
     set_target_properties(mj_kdl_viewer PROPERTIES EXPORT_NAME viewer)
     target_link_libraries(mj_kdl_viewer PUBLIC mj_kdl_wrapper mj_kdl_render)
-    target_link_libraries(mj_kdl_viewer PRIVATE mujoco::platform Fontconfig::Fontconfig)
+    target_link_libraries(mj_kdl_viewer PRIVATE $<BUILD_INTERFACE:mj_kdl_mujoco_studio>)
+    target_link_options(mj_kdl_viewer PRIVATE "${_MJ_KDL_HIDE_STATIC}")
     target_compile_options(mj_kdl_viewer PRIVATE -Wall -Wextra -Wpedantic)
     set_property(TARGET mj_kdl_viewer APPEND PROPERTY BUILD_RPATH "${MUJOCO_LIB_DIR}")
-
-    add_custom_target(mj_kdl_viewer_assets
-      COMMAND ${CMAKE_COMMAND} -E copy_directory
-              "${_MJ_KDL_MUJOCO_BIN}/bin/assets" "${MJ_KDL_RENDER_ASSETS_DIR}"
-      DEPENDS mujoco_ep mj_kdl_render_assets
-      COMMENT "Staging Studio fonts into ${MJ_KDL_RENDER_ASSETS_DIR}"
-    )
-    add_dependencies(mj_kdl_viewer mj_kdl_viewer_assets)
+    file(COPY ${_MJ_KDL_STUDIO_FONTS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets")
 endif()
 
 set(MJ_KDL_WITH_ROS "AUTO" CACHE STRING "Build the camera_ros target: AUTO, ON, or OFF")
@@ -584,8 +514,8 @@ if(BUILD_PYTHON_BINDINGS)
             )
         endif()
     endforeach()
-    if(TARGET mj_kdl_render)
-        install(DIRECTORY "${MJ_KDL_RENDER_ASSETS_DIR}" DESTINATION mj_kdl_wrapper)
+    if(TARGET mj_kdl_viewer)
+        install(FILES ${_MJ_KDL_STUDIO_FONTS} DESTINATION mj_kdl_wrapper/assets)
     endif()
     if(TARGET orocos_kdl_ep)
         # bindings.cpp includes KDL headers produced by the ExternalProject.
@@ -736,20 +666,25 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
             )
         endif()
     endforeach()
-    # MuJoCo is built here, so the prefix carries its library, headers, plugins and assets.
+    # The prefix carries MuJoCo's libraries, headers, plugins and assets.
     install(FILES "${_MJ_KDL_MUJOCO_LIB}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(CODE "file(CREATE_LINK libmujoco.so.${MJ_KDL_MUJOCO_VERSION}
       \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libmujoco.so\" SYMBOLIC)")
-    install(DIRECTORY "${MJ_KDL_MUJOCO_DIR}/include/mujoco"
+    # Its render and studio headers need libraries the prefix does not have.
+    install(DIRECTORY "${mujoco_release_SOURCE_DIR}/include/mujoco"
       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
       FILES_MATCHING PATTERN "*.h"
+      PATTERN "render" EXCLUDE
+      PATTERN "studio" EXCLUDE
     )
     install(DIRECTORY "${MJ_KDL_MUJOCO_PLUGIN_DIR}"
       DESTINATION ${CMAKE_INSTALL_LIBDIR}
       FILES_MATCHING PATTERN "*.so"
     )
     if(MJ_KDL_RENDER_ENABLED)
-        install(DIRECTORY "${MJ_KDL_RENDER_ASSETS_DIR}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(FILES "${MUJOCO_LIB_DIR}/libmujoco_filament.so"
+          DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(DIRECTORY "${_MJ_KDL_MUJOCO_ASSETS}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
     endif()
     # The C++ install ships no robot assets, so only the licenses of what it compiles in.
     install(FILES

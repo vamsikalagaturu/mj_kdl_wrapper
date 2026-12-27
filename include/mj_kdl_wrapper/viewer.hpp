@@ -36,7 +36,7 @@ struct Viewer
      * The window's Speed slider and the '-' and '=' keys set it. */
     double realtime_factor = 1.0;
     /* Set before open_viewer() to open with the simulation paused; while the window is open,
-     * step() keeps it equal to the window's pause (Space, Pause/Run). */
+     * poll() and step() keep it equal to the window's pause (Space, Pause/Run). */
     bool   paused = false;
     double fps    = 0.0; // the window's frame rate, read-only, set by step()
 

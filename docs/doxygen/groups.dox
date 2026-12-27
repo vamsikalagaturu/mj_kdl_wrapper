@@ -53,7 +53,7 @@
  * @defgroup grp_recorder Video Recording
  * @brief Headless rendering and H.264 recording of mj_kdl_wrapper::render (render.hpp).
  *
- * Renders offscreen with MuJoCo's Filament renderer; no display is needed.
+ * Renders offscreen with MuJoCo's Filament renderer on Vulkan; no display is needed.
  * Recording requires ffmpeg in PATH.  Build with -DMJ_KDL_WITH_RENDER (AUTO by default).
  */
 

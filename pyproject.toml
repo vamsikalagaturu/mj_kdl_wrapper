@@ -2,8 +2,6 @@
 requires = [
   "scikit-build-core>=1.1",
   "pybind11>=2.13",
-  # The extension compiles against this package's headers and libmujoco.
-  "mujoco-core==4.0.1",
 ]
 build-backend = "scikit_build_core.build"
 
@@ -31,7 +29,8 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-  "mujoco==4.0.1",
+  # Brings the libmujoco and libmujoco_filament the wheel loads.
+  "mujoco==4.2.0",
 ]
 
 [project.urls]
@@ -45,8 +44,7 @@ cmake.args = [
   "-DBUILD_PYTHON_BINDINGS=ON",
   "-DBUILD_TESTS=OFF",
   "-DBUILD_EXAMPLES=OFF",
-  # Python gets the same viewer and recorder as C++; MuJoCo's source (mj_kdl_wrapper.repos)
-  # supplies their Filament and Studio archives.
+  # Python gets the same viewer and recorder as C++.
   "-DMJ_KDL_WITH_RENDER=ON",
   "-DMJ_KDL_WITH_VIEWER=ON",
 ]

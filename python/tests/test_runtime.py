@@ -345,6 +345,40 @@ def test_on_reset_error_comes_out_after_the_read_back():
         assert env.step()
 
 
+def test_poll_answers_for_the_step_after_it():
+    with mjk.Env.build(_scene_spec()) as env:
+        robot = env.create_robot("base_link", "bracelet_link")
+        assert env.poll() == mjk.RunState.Run
+        assert env.step()
+        t = env.data.time
+        assert t > 0.0
+        robot.paused = True
+        assert env.poll() == mjk.RunState.Paused
+        robot.paused = False
+        assert env.step()
+        assert env.data.time == t, "the paused tick does not integrate"
+        assert env.step()
+        assert env.data.time > t
+
+
+def test_on_state_edit_takes_a_callable_and_is_collected():
+    def run() -> weakref.ref:
+        env = mjk.Env.build(_scene_spec())
+        assert env.on_state_edit is None
+        with pytest.raises(ValueError, match="callable"):
+            env.on_state_edit = 3
+
+        def on_state_edit():
+            env.reset()
+
+        env.on_state_edit = on_state_edit
+        return weakref.ref(on_state_edit)
+
+    ref = run()
+    gc.collect()
+    assert ref() is None
+
+
 def test_env_spec_is_a_read_only_copy():
     with mjk.Env.build(_scene_spec()) as env:
         env.spec.timestep = 1.0

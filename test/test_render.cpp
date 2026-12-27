@@ -98,6 +98,24 @@ TEST(Recorder, OutputPathReachesFfmpegVerbatim)
     fs::remove_all(dir);
 }
 
+TEST(Offscreen, WithoutAVulkanDriverStartingFails)
+{
+    mj_kdl::SceneSpec sc;
+    sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
+    sc.use_stage = true;
+    mj_kdl::Env env;
+    ASSERT_TRUE(mj_kdl::init_env(&env, &sc));
+
+    setenv("VK_DRIVER_FILES", "/nonexistent.json", 1);
+    mj_kdl::VideoRecorder vr;
+    const mj_kdl::Status  s = mj_kdl::init_offscreen(&vr, env.model, 64, 48);
+    unsetenv("VK_DRIVER_FILES");
+    ASSERT_FALSE(s);
+    EXPECT_NE(s.error.find("Vulkan"), std::string::npos) << s.error;
+    EXPECT_EQ(vr._impl, nullptr);
+}
+
 TEST(Offscreen, RendersTheSceneIntoABuffer)
 {
     mj_kdl::SceneSpec sc;

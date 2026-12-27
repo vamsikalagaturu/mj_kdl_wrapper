@@ -431,7 +431,8 @@ mj_kdl::cleanup(&env);   // closes the viewer, frees model/data
 `step(&env)` advances one timestep (`mj_step2()` then `mj_step1()`), so joint
 state, frames and position/velocity sensors all describe the new state. It
 returns false once the viewer window is closed. A loop without a viewer links only the core
-and drops the `Viewer` lines.
+and drops the `Viewer` lines. To hold the controllers too while the viewer is paused, open each
+tick with `poll(&env)`; see [Loop Pacing](@ref page_howto_pacing).
 
 `update(&env)` does both halves of the port synchronization for every registered
 robot and every scene slot: it reads MuJoCo joint state into `jnt_pos_msr`,
@@ -494,7 +495,10 @@ so a field added to one is reset without further code; a part without a reset
 overload does not compile. `RobotPorts` is rewritten in place instead: its vectors
 are sized once by `init_robot_*()`, so a pointer to a port element stays valid
 across resets. The viewer's reset button (and `Backspace`) runs the same path inside
-`step()`, hook included. `on_reset` may be set before or after `init_env()`.
+`poll()` or `step()`, hook included. `on_reset` may be set before or after `init_env()`.
+
+`Env::on_state_edit` is called when the user replaces the state without a reset: loads a frame of
+the viewer's history or edits its State panel.
 
 `cleanup(&env)` closes the viewer, frees the model/data and forgets the robots,
 which are not deleted.
@@ -608,7 +612,7 @@ if (!mj_kdl::open_viewer(&viewer, &env, "title")) return 1;
 `open_viewer()` returns an error `Status` when there is no display. The window runs on a
 thread of its own and draws a copy of the state that `step(&env)` publishes; its pause,
 reset, perturbation, edited controls (they win over `update()` until a reset), physics
-options and recording reach the `Env` inside `step()`, through `Env::hooks`. Only the thread
+options and recording reach the `Env` inside `poll()` or `step()`, through `Env::hooks`. Only the thread
 that steps the `Env` touches it. It works the same for object-only scenes. Pass `&viewer` to
 `is_running()`, `key_pressed()`, `capture_key()`, `use_camera()` and `set_free_camera()`.
 Keys are `ImGuiKey` codes from `<imgui.h>`, e.g. `mj_kdl::key_pressed(&viewer,
@@ -654,11 +658,7 @@ read-only, and each joint's position between its limits), `Frames` (checkboxes t
 body or site, as RViz's Fixed Frame) and the element's `Pose` in it: `pos` [m], `quat_xyzw`
 and `rpy` [rad] about the frame's fixed axes; Studio's list of every `mjData` field follows,
 folded under `All fields (mjData)`. Right-click a row to copy its values. `View -> Add Camera View` opens a fixed camera's image (colour,
-depth or segmentation) in a window of its own. `View -> Style Editor` is ImGui's style editor
-under a Theme choice (Studio's Light / Dark / Classic, as `View -> Theme`) and a Font choice
-(the system fonts fontconfig lists, Studio's icons merged in). Its edits stay over the theme
-and are saved with the settings (`[MjKdl][Style]` in the settings file, by name and per unit
-DPI scale); picking a theme starts afresh from it, and `File -> Reset Config` drops them. On open, the free camera frames
+depth or segmentation) in a window of its own. On open, the free camera frames
 the whole scene in the part of the window the panels leave free.
 
 `Viewer` fields, read by `open_viewer()` (Python: the same names on `mjk.Viewer`):

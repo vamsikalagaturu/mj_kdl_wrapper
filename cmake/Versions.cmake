@@ -1,6 +1,9 @@
 set(MJ_KDL_VERSION "0.6.0")
 # Must match the tag mj_kdl_wrapper.repos checks out into third_party/mujoco.
-set(MJ_KDL_MUJOCO_VERSION "4.0.1")
+set(MJ_KDL_MUJOCO_VERSION "4.2.0")
+# Of the release archives, from the .sha256 files published beside them.
+set(MJ_KDL_MUJOCO_SHA256_x86_64 "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152")
+set(MJ_KDL_MUJOCO_SHA256_aarch64 "0c4d33b02f9089bfa3b935b5801e53fedd5907aed27a776e8ace91b0f8c18db8")
 set(MJ_KDL_GOOGLETEST_GIT_TAG "v1.15.2")
 
 # MuJoCo's encoding (its VERSIONING.md): X * 1e6 + Y * 1e3 + Z.

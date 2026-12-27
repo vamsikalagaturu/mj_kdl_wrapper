@@ -21,7 +21,7 @@ jobs:
     container:
       image: ros:${{ matrix.ros_distro }}
     steps:
-      # System build dependencies (KDL and MuJoCo are built from source, not installed from apt).
+      # KDL is built from source and MuJoCo downloaded, neither comes from apt.
       # The camera publisher needs only the core, so render and viewer are left out here.
       # image_transport is not in the ros-base image; rclcpp, sensor_msgs and rosgraph_msgs are.
       - name: Install dependencies
@@ -53,7 +53,6 @@ jobs:
           source install/setup.bash
           colcon build --packages-select mj_kdl_wrapper \
             --cmake-args -DMJ_KDL_OROCOS_KDL_FROM_PACKAGE=ON \
-                         -DMJ_KDL_MUJOCO_DIR="${PWD}/src/third_party/mujoco" \
                          -DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF \
                          -DMJ_KDL_WITH_ROS=ON \
                          -DBUILD_TESTS=ON -DBUILD_EXAMPLES=OFF

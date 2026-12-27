@@ -19,15 +19,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # System build dependencies (KDL and MuJoCo are built from source, not installed from apt);
-      # the X11, Wayland and GL headers are what MuJoCo's Filament and SDL2 builds use.
+      # KDL is built from source and MuJoCo downloaded, neither comes from apt; the X11, Wayland and
+      # GL headers are what SDL2 builds with, and Mesa's Vulkan driver renders without a GPU.
       - name: Install dependencies
         run: |
           sudo apt-get update -q
           sudo apt-get install -y \
-            ccache ninja-build ffmpeg vcstool \
+            ccache ninja-build ffmpeg vcstool libvulkan1 mesa-vulkan-drivers \
             libeigen3-dev libegl-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfontconfig-dev
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
       - name: Import the Orocos KDL fork and MuJoCo
         run: vcs import < mj_kdl_wrapper.repos

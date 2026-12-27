@@ -678,16 +678,26 @@ struct SceneState
 struct EnvInternals;
 
 /** @ingroup grp_env
+ * What the tick poll() opened is for. */
+enum class RunState {
+    Run,    // compute and step(): physics advances
+    Paused, // physics holds, so controllers and clocks should too
+    Stopped // a component following the Env has stopped (its window closed)
+};
+
+/** @ingroup grp_env
  * What a component outside the core (the viewer of mj_kdl_wrapper::viewer, a recorder) does
  * when the Env it follows changes. Each hook runs on the thread driving the Env, inside the call
  * named; an unset one is skipped. Kept in Env::hooks under the component's address.
  */
 struct EnvHooks
 {
-    /* step(), before it integrates: may write the state and commands, and clears *integrate to
-     * hold physics this step. Returns false once the component has stopped (a window closed),
-     * which step() returns in turn. */
-    std::function<bool(Env *env, bool *integrate)> on_step;
+    /* poll(): may write the state, reset or rebuild the Env, and clears *run to pause it. Returns
+     * false once the component has stopped (a window closed), which makes poll() return Stopped. */
+    std::function<bool(Env *env, bool *run)> on_poll;
+    /* Once per tick, after update() wrote the commands: right before physics integrates
+     * (integrate true, may write commands and forces), or from poll() on a paused tick (false). */
+    std::function<void(Env *env, bool integrate)> on_step;
     // scene_add_object() / scene_remove_object(), after env->model and env->data were replaced.
     std::function<void(Env *env)> on_rebuild;
     // reset(), after the robots and scene slots were re-seeded and before Env::on_reset.
@@ -711,6 +721,10 @@ struct Env
     SceneState           scene;    // bind slots with bind_scene_*(&env.scene, ...)
     SceneResolver        resolver; // follows the model across rebuilds
     ResetHook            on_reset;
+    /* A user replaced the state without a reset: loaded a frame of the viewer's history or edited
+     * its State panel. Called inside poll(), after the measurements were read back; time may have
+     * jumped, so a controller drops its integrators and filters here. */
+    std::function<void(Env *env)> on_state_edit;
     // Takes each compiled pair; returns the pair to run on, which the Env never frees.
     std::function<std::pair<mjModel *, mjData *>(mjModel *, mjData *)> adopt;
     /* Components following the Env, keyed by their own address. A hook may add or erase entries
@@ -867,7 +881,7 @@ void destroy_scene(mjModel *model, mjData *data);
 /**
  * @ingroup grp_env
  * Build the scene from spec into env, which owns the model/data until cleanup(Env *).
- * Env::on_reset and Env::adopt set beforehand are kept.
+ * Env::on_reset, Env::on_state_edit and Env::adopt set beforehand are kept.
  */
 Status init_env(Env *env, const SceneSpec *spec);
 
@@ -943,10 +957,35 @@ void cleanup(Env *env);
 
 /**
  * @ingroup grp_env
+ * Open a tick before computing it: carry out what the components following env ask for (the
+ * viewer's pause, single step, reset, reload, history and edits) and say whether the tick runs.
+ * Paused while a component holds it or every robot is paused; a single step is one Run.
+ *
+ * Optional: a step() without a poll() before it polls itself. A loop calls it to hold its
+ * controllers, clock and state machine together with physics:
+ * @code
+ * for (;;) {
+ *     const RunState state = poll(&env);
+ *     if (state == RunState::Stopped) break;
+ *     if (state == RunState::Run) {
+ *         update(&env);
+ *         // compute commands
+ *         step(&env);
+ *     }
+ *     pace_realtime(&viewer);
+ * }
+ * @endcode
+ * The step() that follows takes this answer: it does nothing after Paused. After Run, poll()
+ * keeps returning Run until that step().
+ */
+RunState poll(Env *env);
+
+/**
+ * @ingroup grp_env
  * Advance env one timestep: mj_step2() then mj_step1() (MuJoCo's split mj_step()). Afterwards
  * joint state, body frames and position/velocity sensors all describe the new state; force and
- * acceleration sensors describe the step just taken. Each EnvHooks::on_step runs first and may
- * hold physics (a paused viewer); nothing integrates while every robot is paused either.
+ * acceleration sensors describe the step just taken. Without a poll() since the last step() it
+ * polls first; physics holds on a paused tick.
  * @return false once a component following env has stopped (its window closed), else true.
  */
 bool step(Env *env);

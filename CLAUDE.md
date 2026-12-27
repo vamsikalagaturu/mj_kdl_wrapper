@@ -2,20 +2,22 @@
 
 ## What this is
 
-- C++ library bridging MuJoCo 4.0 physics with Orocos KDL kinematics and dynamics; Python bindings via pybind11 return PyKDL types.
+- C++ library bridging MuJoCo 4.2 physics with Orocos KDL kinematics and dynamics; Python bindings via pybind11 return PyKDL types.
 - Primary target: Kinova GEN3 7-DOF arm, optionally with a Robotiq 2F-85 gripper.
 - A plain C/C++ CMake package; the only ROS part is the optional `camera_ros` target (`MJ_KDL_WITH_ROS`, default `AUTO`).
 - Three libraries: core `mj_kdl_wrapper` (MuJoCo + KDL, no GL or window), `mj_kdl_wrapper::render` (Filament offscreen recorder, `MJ_KDL_WITH_RENDER`) and `mj_kdl_wrapper::viewer` (Studio window, `MJ_KDL_WITH_VIEWER`); both options AUTO/ON/OFF, default AUTO; the viewer needs render.
 
 ## Build
 
-- MuJoCo 4.0.1 is built from source in `third_party/mujoco` (`MJ_KDL_MUJOCO_DIR`) as an ExternalProject under `build/mujoco`, or `MJ_KDL_MUJOCO_BUILD_DIR` to share one MuJoCo build between build directories (never two builds into it at once): its CMake assumes it is the top-level project. Its static Filament and Studio archives are imported with the dependency list of upstream's `python/mujoco/CMakeLists.txt`.
-- The release tarball is not used: it ships neither Filament nor the Studio libraries as libraries.
-- apt: `libeigen3-dev ffmpeg`, plus `libegl-dev` for render and `libx11-dev` (and the X/Wayland headers SDL2 uses) and `libfontconfig-dev` for the viewer; ffmpeg only for recording.
+- MuJoCo 4.2.0 is the release archive (`FetchContent`, sha256 pinned; `FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE` names an unpacked one): `libmujoco`, `libmujoco_filament`, headers, plugins, assets. MuJoCo itself is never compiled.
+- The archive's C++ classes (`mujoco::Renderer`, `mujoco::studio`) are built with libc++, so only the C API (`mj_*`, `mjrf_*`) of its libraries is used. Render and the viewer compile those classes from `third_party/mujoco` (`MJ_KDL_MUJOCO_DIR`, same tag) into the static `mj_kdl_mujoco_renderer` / `mj_kdl_mujoco_studio`, linked with `--exclude-libs,ALL` so their symbols never leave our libraries.
+- ImGui, ImPlot, SDL2 and libwebp (viewer) are fetched at the commits in MuJoCo's `cmake/third_party_deps`; ImGui must match the one inside `libmujoco_filament`.
+- apt: `libeigen3-dev ffmpeg`; `libvulkan1` and a driver (`mesa-vulkan-drivers` without a GPU) to run render; `libx11-dev` (and the X/Wayland/GL headers SDL2 uses) for the viewer; ffmpeg only for recording.
 - CMake builds the secorolab Orocos KDL fork from `third_party/orocos_kinematics_dynamics` (`MJ_KDL_OROCOS_KDL_DIR`); it never clones it; system `liborocos-kdl` is never used.
-- `vcs import < mj_kdl_wrapper.repos` (vcstool, pip or apt) checks out the fork (branch `vereshchagin-driver-weighting`) and MuJoCo (tag `4.0.1`).
-- `cmake/Versions.cmake` holds `MJ_KDL_MUJOCO_VERSION`, which must match the `.repos` tag (CMake validates `mjVERSION_HEADER`), and googletest.
-- Filament and Studio's fonts are staged in `build/mujoco_assets` and installed to `<libdir>/mujoco_assets`, next to the render library that reads them (`register_asset_providers()` in `src/render.cpp`).
+- `vcs import < mj_kdl_wrapper.repos` (vcstool, pip or apt) checks out the fork (branch `vereshchagin-driver-weighting`) and MuJoCo (tag `4.2.0`).
+- `cmake/Versions.cmake` holds `MJ_KDL_MUJOCO_VERSION`, which must match the `.repos` tag (CMake validates `mjVERSION_HEADER`), the archives' sha256 and googletest; `scripts/update_mujoco_version.py` moves them together.
+- MuJoCo's own providers find the assets: `libmujoco_filament` its materials (`../bin/assets` in the archive, `<libdir>/assets` installed), `studio::RegisterProviders()` the fonts in `assets/` next to `libmj_kdl_viewer`.
+- The recorder renders on Vulkan (Filament's OpenGL opens an X display even offscreen); the window uses OpenGL.
 - Always build with all flags and pass the tests before calling a task done:
   ```bash
   vcs import < mj_kdl_wrapper.repos
@@ -35,7 +37,7 @@
 ## Python bindings
 
 - Package under `python/`, built by scikit-build-core (`pyproject.toml` sets `-DBUILD_PYTHON_BINDINGS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF`).
-- A wheel build (`SKBUILD`) links the pip `mujoco-core` package's `libmujoco` (a build requirement) and builds render and viewer (`pyproject.toml` forces them ON) from MuJoCo's Filament and Studio archives, compiled from `third_party/mujoco`; the process loads one libmujoco.
+- A wheel build (`SKBUILD`) links the same release archive and builds render and viewer (`pyproject.toml` forces them ON); it bundles no MuJoCo library and loads the identical ones of the `mujoco` package (`$ORIGIN/../mujoco`), so the process holds one of each.
 - Python views and records through the same C++ code: `mjk.Viewer` (`open(env, title)`, then `env.step()` and `viewer.pace()`) and `mjk.VideoRecorder` bind `mj_kdl::Viewer` and `mj_kdl::VideoRecorder`. Never add a second, Python-side UI: C++ and Python must not differ.
 - Install: `vcs import < mj_kdl_wrapper.repos` then `uv pip install .` into `.venv` (`uv venv .venv --python 3.12`); tests: `.venv/bin/pytest -q python/tests`. Python >= 3.12 (CI tests 3.12 and 3.14, the default python3 of Ubuntu 24.04 and 26.04).
 - `python/mj_kdl_wrapper/examples/ex_*.py` mirror `src/examples/ex_*.cpp`, run headless by default, take `--gui`, and end by themselves.
@@ -60,7 +62,7 @@
   - `Env`: owns `mjModel*`/`mjData*`, registered `Robot`s, `env.scene`, the reset hook, overlay geoms and `env.hooks` (`EnvHooks` of the components following it); never copied or moved.
   - `Robot`: derives from `RobotPorts`; holds the KDL chain, joint names and limits, F/T sensors; MuJoCo index maps are private (`_impl`).
   - `SceneState` (`env.scene`): joints, free bodies, wrenches and actuators outside any `Robot`, bound with `bind_scene_*()`.
-  - `Viewer` (viewer): owned by the caller; `open_viewer(&viewer, &env)` runs a window thread that draws a copy of the state `step()` publishes; its edits reach the Env inside `step()` (`EnvHooks::on_step`). Keys are ImGuiKey codes.
+  - `Viewer` (viewer): owned by the caller; `open_viewer(&viewer, &env)` runs a window thread that draws a copy of the state `step()` publishes; its actions reach the Env inside `poll()` (`EnvHooks::on_poll`), its forces and edited controls inside `step()` (`EnvHooks::on_step`). Keys are ImGuiKey codes.
   - `VideoRecorder` (render): Filament offscreen rendering to MP4 (`record_frame()`) or a buffer (`render_rgb()`), on a thread of its own, from a state snapshot.
 - Conventions (units, frames, xyzw quaternions, F/T sign, what persists): `docs/conventions.md`.
 - Usage flow: `init_env()` -> `init_robot_from_mjcf()` (by `ElementRef`, or by name and prefix) -> optional `open_viewer()` -> loop `update()`, write ports, `step()`, `pace_realtime()` -> `reset()` -> `cleanup()`.
@@ -68,6 +70,8 @@
 - `update(&env)`: reads `qpos`/`qvel`/`qfrc_actuator` into the measured ports and the F/T wrenches, writes the active mode's command to its actuators' `ctrl`, then samples and applies scene slots.
 - Each control mode is an actuator group toggled through `opt.disableactuator` (`docs/howto/torque_control.md`).
 - `step(&env)` is `mj_step2` then `mj_step1`, so frames and sensors after it describe the new state.
+- `poll(&env)` opens a tick and returns `RunState` (`Run`, `Paused`, `Stopped`); the next `step()` takes that answer, and a `step()` without one polls itself (`docs/howto/loop_pacing.md`).
+- `Env::on_state_edit`: the user replaced the state without a reset (viewer history, State panel).
 - Reset by construction: each part's runtime state is one struct (`ForceTorqueReading`, `Scene*Reading`, `Scene*Command`) that `reset()` assigns afresh, via a `reset_part()` overload per part.
 - Exception: `RobotPorts` is rewritten in place by `seed_ports()`, because callers hold pointers into it; a new port field needs a line there.
 - New runtime state belongs in one of those structs.

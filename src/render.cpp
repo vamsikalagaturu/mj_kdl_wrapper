@@ -16,8 +16,6 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,75 +31,6 @@
 extern char **environ;
 
 namespace mj_kdl {
-
-static std::filesystem::path asset_dir()
-{
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void *>(&asset_dir), &info) && info.dli_fname)
-        return std::filesystem::path(info.dli_fname).parent_path() / "mujoco_assets";
-    return "mujoco_assets";
-}
-
-struct AssetFile
-{
-    std::vector<char> bytes;
-};
-
-static int open_asset(mjResource *resource)
-{
-    const std::string_view name    = resource->name;
-    const std::string_view subpath = name.substr(name.find(':') + 1);
-    const auto             path    = asset_dir() / subpath;
-    std::ifstream          in(path, std::ios::binary | std::ios::ate);
-    if (!in) {
-        MJ_LOG_ERROR("render: cannot open asset " << path);
-        return 0;
-    }
-    auto *file = new AssetFile();
-    file->bytes.resize(static_cast<std::size_t>(in.tellg()));
-    in.seekg(0);
-    if (file->bytes.empty() || !in.read(file->bytes.data(), file->bytes.size())) {
-        delete file;
-        return 0;
-    }
-    resource->data = file;
-    return static_cast<int>(file->bytes.size());
-}
-
-static int read_asset(mjResource *resource, const void **buffer)
-{
-    auto *file = static_cast<AssetFile *>(resource->data);
-    *buffer    = file->bytes.data();
-    return static_cast<int>(file->bytes.size());
-}
-
-static void close_asset(mjResource *resource)
-{
-    delete static_cast<AssetFile *>(resource->data);
-    resource->data = nullptr;
-}
-
-/* Serve MuJoCo's "filament:" materials and "font:" files from the mujoco_assets directory next
- * to the render library, as mujoco_filament asks its user to (src/render/filament/CMakeLists.txt).
- * A prefix someone registered first (the mujoco Python package) is left to them: the engine's
- * provider table is per process and rejects a prefix registered twice. Also called by the viewer,
- * which declares it itself; not part of render.hpp. */
-void register_asset_providers()
-{
-    static std::once_flag once;
-    std::call_once(once, []() {
-        mjpResourceProvider provider;
-        mjp_defaultProvider(&provider);
-        provider.open  = open_asset;
-        provider.read  = read_asset;
-        provider.close = close_asset;
-        for (const char *prefix : { "filament", "font" }) {
-            if (mjp_findProvider((std::string(prefix) + ":").c_str())) continue;
-            provider.prefix = prefix;
-            mjp_registerProvider(&provider);
-        }
-    });
-}
 
 // An ffmpeg process taking raw top-down RGB24 on stdin and writing H.264 MP4.
 struct FfmpegSink
@@ -255,6 +184,7 @@ struct VideoRecorderImpl
     std::mutex              mtx;
     std::condition_variable cv;
     RecorderJob             job;
+    bool                    started   = false; // the renderer is up, or failed is set
     bool                    pending   = false;
     bool                    quit      = false;
     bool                    failed    = false; // sticky: rendering or the ffmpeg pipe gave out
@@ -338,11 +268,19 @@ static bool render_job(VideoRecorderImpl *impl, const RecorderJob &job)
 
 static void render_loop(VideoRecorderImpl *impl)
 {
-    register_asset_providers();
     mjrfContextConfig config;
     mjrf_defaultContextConfig(&config);
-    config.graphics_api = mjGRAPHICS_API_OPENGL;
+    // MuJoCo's OpenGL renderer opens an X display even when it draws to no window.
+    config.graphics_api = mjGRAPHICS_API_VULKAN;
     impl->renderer      = std::make_unique<mujoco::Renderer>(config);
+    const bool usable   = impl->renderer->GetContext() != nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(impl->mtx);
+        impl->started = true;
+        impl->failed  = !usable;
+    }
+    impl->cv.notify_all();
+    if (!usable) return;
     impl->renderer->GetScene("scene");
     impl->scene = impl->renderer->GetSceneHandle("scene");
 
@@ -383,6 +321,10 @@ Status init_offscreen(VideoRecorder *vr, mjModel *model, int width, int height)
     if (!vr || !model) MJ_FAIL("init_offscreen: null recorder or model");
     if (width <= 0 || height <= 0) MJ_FAIL("init_offscreen: " << width << "x" << height);
     cleanup(vr);
+    // Filament ends the process when it cannot load this.
+    void *vulkan = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!vulkan) MJ_FAIL("init_offscreen: libvulkan.so.1 not found (apt: libvulkan1)");
+    dlclose(vulkan);
 
     mjv_defaultCamera(&vr->cam);
     mjv_defaultFreeCamera(model, &vr->cam);
@@ -393,6 +335,16 @@ Status init_offscreen(VideoRecorder *vr, mjModel *model, int width, int height)
     impl->height = height;
     impl->thread = std::thread(render_loop, impl);
     vr->_impl    = impl;
+    bool failed  = false;
+    {
+        std::unique_lock<std::mutex> lock(impl->mtx);
+        impl->cv.wait(lock, [impl] { return impl->started; });
+        failed = impl->failed;
+    }
+    if (failed) {
+        cleanup(vr);
+        MJ_FAIL("init_offscreen: no usable Vulkan driver (without a GPU: mesa-vulkan-drivers)");
+    }
     return {};
 }
 

@@ -6,7 +6,6 @@
 #include "mj_kdl_wrapper/render.hpp"
 
 #include <SDL.h>
-#include <fontconfig/fontconfig.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
@@ -18,11 +17,13 @@
 #include "render/filament/support/renderer.h"
 #include "studio/hal/graphics_mode.h"
 #include "studio/hal/window.h"
+#include "studio/io/resources.h"
 #include "studio/render/model_scene.h"
 #include "studio/sim/sim_history.h"
 #include "studio/sim/sim_profiler.h"
 #include "studio/sim/step_control.h"
 #include "studio/ux/camera_control.h"
+#include "studio/ux/clipboard.h"
 #include "studio/ux/console.h"
 #include "studio/ux/file_dialog.h"
 #include "studio/ux/fonts.h"
@@ -33,6 +34,7 @@
 #include "studio/ux/interaction.h"
 #include "studio/ux/picture_gui.h"
 #include "studio/ux/plugin.h"
+#include "studio/ux/status_bar.h"
 #include "studio/ux/theme.h"
 
 #include <algorithm>
@@ -44,7 +46,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -59,9 +60,9 @@
 
 namespace mj_kdl {
 
-void    register_asset_providers();            // defined in render.cpp
 mjSpec *copy_model_spec(const mjModel *model); // defined in mj_kdl_wrapper.cpp
 Status  reload_scene(Env *env);                // defined in mj_kdl_wrapper.cpp
+void    state_edited(Env *env);                // defined in mj_kdl_wrapper.cpp
 int     robot_base_body(const Robot *r);       // defined in mj_kdl_wrapper.cpp
 namespace studio = mujoco::studio;
 using PauseState = studio::StepControl::PauseState;
@@ -91,7 +92,7 @@ struct RecordRequest
     int         fps        = 0;
 };
 
-// The window's actions, applied by the Env's thread inside step().
+// The window's actions, applied by the Env's thread inside poll().
 struct Commands
 {
     std::optional<double>               realtime_factor;
@@ -371,20 +372,16 @@ static void publish(ViewerImpl *impl, Env *env)
     }
 }
 
-static bool on_step(ViewerImpl *impl, Env *env, bool *integrate)
+static bool on_poll(ViewerImpl *impl, Env *env, bool *run)
 {
     if (impl->closed) return false;
-    Commands   cmd;
-    bool       paused = false;
-    mjvPerturb pert;
-    mjvCamera  cam;
+    Commands cmd;
+    bool     paused = false;
     {
         const std::lock_guard<std::mutex> lock(impl->mtx);
         cmd                 = std::move(impl->commands);
         impl->commands      = Commands{};
         paused              = impl->paused;
-        pert                = impl->perturb;
-        cam                 = impl->camera;
         impl->owner->fps    = impl->fps;
         impl->owner->paused = impl->paused;
     }
@@ -439,7 +436,6 @@ static bool on_step(ViewerImpl *impl, Env *env, bool *integrate)
         if (eq >= 0 && eq < m->neq) d->eq_active[eq] = active;
     for (const auto &[a, value] : cmd.ctrl)
         if (a >= 0 && a < m->nu) impl->ctrl_override[a] = value;
-    for (const auto &[a, value] : impl->ctrl_override) d->ctrl[a] = value;
     if (cmd.save_xml) save_model_xml(m, cmd.save_xml->c_str()); // it logs either way
     if (cmd.record) {
         if (cmd.record->start)
@@ -447,8 +443,25 @@ static bool on_step(ViewerImpl *impl, Env *env, bool *integrate)
         else
             stop_recording(impl, "recording stopped");
     }
+    if (cmd.history_index || cmd.state) state_edited(env);
+    if (paused && !cmd.single) *run = false;
+    return true;
+}
 
-    if (!paused || cmd.single) {
+static void on_step(ViewerImpl *impl, Env *env, bool integrate)
+{
+    mjvPerturb pert;
+    mjvCamera  cam;
+    {
+        const std::lock_guard<std::mutex> lock(impl->mtx);
+        pert = impl->perturb;
+        cam  = impl->camera;
+    }
+    const mjModel *m = env->model;
+    mjData        *d = env->data;
+    // Here, after update() wrote the controllers' commands, so the edited controls win.
+    for (const auto &[a, value] : impl->ctrl_override) d->ctrl[a] = value;
+    if (integrate) {
         // Only the dragged body's xfrc_applied is ours: user wrenches elsewhere survive.
         const int dragged =
           pert.active && pert.select > 0 && pert.select < m->nbody ? pert.select : -1;
@@ -466,16 +479,14 @@ static bool on_step(ViewerImpl *impl, Env *env, bool *integrate)
         impl->stepped = true;
     } else {
         // Paused, as in Studio, a drag moves the selected tree's free root (or mocap body) to the
-        // drag target; step() then recomputes the frames.
+        // drag target; poll() then recomputes the frames.
         if (pert.active && pert.select > 0 && pert.select < m->nbody)
             mjv_applyPerturbPose(m, d, &pert, 1);
-        *integrate           = false;
         impl->speed_wall0    = {};
         impl->speed_measured = -1.0;
     }
     if (impl->recording) record(impl, env, cam, pert);
     publish(impl, env);
-    return true;
 }
 
 static void close_window(ViewerImpl *impl)
@@ -510,34 +521,6 @@ struct Gfx
     studio::Window      *window   = nullptr;
     mujoco::Renderer    *renderer = nullptr;
     mujoco::ImguiBridge *bridge   = nullptr;
-};
-
-struct SystemFont
-{
-    std::string label; // "Family Style"
-    std::string file;
-    int         index = 0; // face in a collection
-};
-
-/* The Style Editor's edits, kept over the Studio theme and saved in the settings file. Studio's
- * App re-applies its theme every frame while the editor is closed, so edits never outlive it;
- * here a theme is applied when it is picked or the DPI scale changes, and the edits, the values
- * that differ from the theme, are applied on top of it. */
-struct StyleState
-{
-    // Field name (Colors: "Col.<ImGui colour name>") -> its values; sizes per unit DPI scale.
-    std::map<std::string, std::vector<float>> edits;
-    std::string                               font_file; // the chosen UI font; empty: Studio's
-    int                                       font_index = 0;
-    std::string                               font_loaded; // the font io.FontDefault is
-    std::map<std::string, ImFont *>           fonts;       // system fonts loaded, by key
-    ImGuiStyle                                base; // the theme as applied: what edits differ from
-    studio::GuiTheme        theme = studio::GuiTheme::kDark; // the theme base holds
-    float                   dpi   = 0.0f;                    // the FontScaleDpi base was made at
-    bool                    dirty = true; // base and edits to apply before a frame
-    std::vector<SystemFont> system_fonts; // fontconfig's, listed on first use
-    bool                    fonts_listed = false;
-    ImGuiTextFilter         font_filter;
 };
 
 // What the window's thread keeps between frames: Studio's App state, less the simulation.
@@ -583,9 +566,8 @@ struct WindowState
     std::string      ini_path;
     studio::GuiTheme default_theme = studio::GuiTheme::kDark;
     studio::GuiTheme theme         = studio::GuiTheme::kDark;
-    StyleState       style;
-    float            font_scale = 1.0f;
-    bool             quit       = false;
+    float            font_scale    = 1.0f;
+    bool             quit          = false;
 
     bool help               = false;
     bool info               = false;
@@ -600,7 +582,6 @@ struct WindowState
     bool status_bar      = false;
     bool full_screen     = false;
     bool console         = false;
-    bool style_editor    = false;
     bool filament_editor = false;
 
     std::vector<CameraView>                    camera_views;
@@ -752,447 +733,6 @@ static void take_snapshot(ViewerImpl *impl, WindowState *ws, mujoco::Renderer *r
     if (got_data) ws->profiler.Update(ws->model.get(), ws->data.get());
 }
 
-// An ImGuiStyle field the Style Editor edits; `scaled` ones are sizes ScaleAllSizes() scales.
-struct StyleField
-{
-    enum Kind { kFloat, kVec2, kInt, kBool };
-    const char *name;
-    std::size_t offset;
-    Kind        kind;
-    bool        scaled;
-};
-
-static_assert(sizeof(ImGuiDir) == sizeof(int));
-#define MJK_STYLE_FIELD(field, kind, scaled) \
-    StyleField { #field, offsetof(ImGuiStyle, field), StyleField::kind, scaled }
-
-/* Every ImGuiStyle field of ImGui 1.92.9 but FontScaleDpi, which follows the monitor, the colours
- * and the internals; `scaled` as in ImGuiStyle::ScaleAllSizes(). */
-static constexpr StyleField kStyleFields[] = {
-    MJK_STYLE_FIELD(FontSizeBase, kFloat, false),
-    MJK_STYLE_FIELD(FontScaleMain, kFloat, false),
-    MJK_STYLE_FIELD(Alpha, kFloat, false),
-    MJK_STYLE_FIELD(DisabledAlpha, kFloat, false),
-    MJK_STYLE_FIELD(WindowPadding, kVec2, true),
-    MJK_STYLE_FIELD(WindowRounding, kFloat, true),
-    MJK_STYLE_FIELD(WindowBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(WindowBorderHoverPadding, kFloat, true),
-    MJK_STYLE_FIELD(WindowMinSize, kVec2, true),
-    MJK_STYLE_FIELD(WindowTitleAlign, kVec2, false),
-    MJK_STYLE_FIELD(WindowMenuButtonPosition, kInt, false),
-    MJK_STYLE_FIELD(ChildRounding, kFloat, true),
-    MJK_STYLE_FIELD(ChildBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(PopupRounding, kFloat, true),
-    MJK_STYLE_FIELD(PopupBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(FramePadding, kVec2, true),
-    MJK_STYLE_FIELD(FrameRounding, kFloat, true),
-    MJK_STYLE_FIELD(FrameBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(ItemSpacing, kVec2, true),
-    MJK_STYLE_FIELD(ItemInnerSpacing, kVec2, true),
-    MJK_STYLE_FIELD(CellPadding, kVec2, true),
-    MJK_STYLE_FIELD(TouchExtraPadding, kVec2, true),
-    MJK_STYLE_FIELD(IndentSpacing, kFloat, true),
-    MJK_STYLE_FIELD(ColumnsMinSpacing, kFloat, true),
-    MJK_STYLE_FIELD(ScrollbarSize, kFloat, true),
-    MJK_STYLE_FIELD(ScrollbarRounding, kFloat, true),
-    MJK_STYLE_FIELD(ScrollbarPadding, kFloat, true),
-    MJK_STYLE_FIELD(GrabMinSize, kFloat, true),
-    MJK_STYLE_FIELD(GrabRounding, kFloat, true),
-    MJK_STYLE_FIELD(LogSliderDeadzone, kFloat, true),
-    MJK_STYLE_FIELD(ImageRounding, kFloat, true),
-    MJK_STYLE_FIELD(ImageBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(TabRounding, kFloat, true),
-    MJK_STYLE_FIELD(TabBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(TabMinWidthBase, kFloat, true),
-    MJK_STYLE_FIELD(TabMinWidthShrink, kFloat, true),
-    MJK_STYLE_FIELD(TabCloseButtonMinWidthSelected, kFloat, false),
-    MJK_STYLE_FIELD(TabCloseButtonMinWidthUnselected, kFloat, false),
-    MJK_STYLE_FIELD(TabBarBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(TabBarOverlineSize, kFloat, true),
-    MJK_STYLE_FIELD(TableAngledHeadersAngle, kFloat, false),
-    MJK_STYLE_FIELD(TableAngledHeadersTextAlign, kVec2, false),
-    MJK_STYLE_FIELD(TreeLinesFlags, kInt, false),
-    MJK_STYLE_FIELD(TreeLinesSize, kFloat, true),
-    MJK_STYLE_FIELD(TreeLinesRounding, kFloat, true),
-    MJK_STYLE_FIELD(MenuItemRounding, kFloat, true),
-    MJK_STYLE_FIELD(SelectableRounding, kFloat, true),
-    MJK_STYLE_FIELD(DragDropTargetRounding, kFloat, true),
-    MJK_STYLE_FIELD(DragDropTargetBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(DragDropTargetPadding, kFloat, true),
-    MJK_STYLE_FIELD(ColorMarkerSize, kFloat, true),
-    MJK_STYLE_FIELD(ColorButtonPosition, kInt, false),
-    MJK_STYLE_FIELD(ButtonTextAlign, kVec2, false),
-    MJK_STYLE_FIELD(SelectableTextAlign, kVec2, false),
-    MJK_STYLE_FIELD(InputTextCursorSize, kFloat, true),
-    MJK_STYLE_FIELD(SeparatorSize, kFloat, true),
-    MJK_STYLE_FIELD(SeparatorTextBorderSize, kFloat, true),
-    MJK_STYLE_FIELD(SeparatorTextAlign, kVec2, false),
-    MJK_STYLE_FIELD(SeparatorTextPadding, kVec2, true),
-    MJK_STYLE_FIELD(DisplayWindowPadding, kVec2, true),
-    MJK_STYLE_FIELD(DisplaySafeAreaPadding, kVec2, true),
-    MJK_STYLE_FIELD(DockingNodeHasCloseButton, kBool, false),
-    MJK_STYLE_FIELD(DockingSeparatorSize, kFloat, true),
-    MJK_STYLE_FIELD(MouseCursorScale, kFloat, true),
-    MJK_STYLE_FIELD(AntiAliasedLines, kBool, false),
-    MJK_STYLE_FIELD(AntiAliasedLinesUseTex, kBool, false),
-    MJK_STYLE_FIELD(AntiAliasedFill, kBool, false),
-    MJK_STYLE_FIELD(CurveTessellationTol, kFloat, false),
-    MJK_STYLE_FIELD(CircleTessellationMaxError, kFloat, false),
-    MJK_STYLE_FIELD(HoverStationaryDelay, kFloat, false),
-    MJK_STYLE_FIELD(HoverDelayShort, kFloat, false),
-    MJK_STYLE_FIELD(HoverDelayNormal, kFloat, false),
-    MJK_STYLE_FIELD(HoverFlagsForTooltipMouse, kInt, false),
-    MJK_STYLE_FIELD(HoverFlagsForTooltipNav, kInt, false),
-};
-#undef MJK_STYLE_FIELD
-
-static constexpr const char *kStyleColorPrefix = "Col.";
-
-// A field's values, a size divided by the DPI scale so it reads the same on every monitor.
-static std::vector<float> style_values(const ImGuiStyle &s, const StyleField &f, float dpi)
-{
-    const char *p     = reinterpret_cast<const char *>(&s) + f.offset;
-    const float scale = f.scaled && dpi > 0.0f ? dpi : 1.0f;
-    switch (f.kind) {
-    case StyleField::kFloat:
-        return { *reinterpret_cast<const float *>(p) / scale };
-    case StyleField::kVec2: {
-        const ImVec2 v = *reinterpret_cast<const ImVec2 *>(p);
-        return { v.x / scale, v.y / scale };
-    }
-    case StyleField::kInt:
-        return { static_cast<float>(*reinterpret_cast<const int *>(p)) };
-    case StyleField::kBool:
-        return { *reinterpret_cast<const bool *>(p) ? 1.0f : 0.0f };
-    }
-    return {};
-}
-
-static void
-  set_style_values(ImGuiStyle *s, const StyleField &f, const std::vector<float> &v, float dpi)
-{
-    char             *p     = reinterpret_cast<char *>(s) + f.offset;
-    const float       scale = f.scaled && dpi > 0.0f ? dpi : 1.0f;
-    const std::size_t n     = f.kind == StyleField::kVec2 ? 2 : 1;
-    if (v.size() != n) return;
-    switch (f.kind) {
-    case StyleField::kFloat:
-        *reinterpret_cast<float *>(p) = v[0] * scale;
-        break;
-    case StyleField::kVec2:
-        *reinterpret_cast<ImVec2 *>(p) = ImVec2(v[0] * scale, v[1] * scale);
-        break;
-    case StyleField::kInt:
-        *reinterpret_cast<int *>(p) = static_cast<int>(v[0]);
-        break;
-    case StyleField::kBool:
-        *reinterpret_cast<bool *>(p) = v[0] != 0.0f;
-        break;
-    }
-}
-
-// Sets one saved edit, a field or a colour by name; unknown names, from another ImGui, are skipped.
-static void
-  apply_style_edit(ImGuiStyle *s, const std::string &key, const std::vector<float> &v, float dpi)
-{
-    if (key.rfind(kStyleColorPrefix, 0) == 0) {
-        const std::string_view name = std::string_view(key).substr(std::strlen(kStyleColorPrefix));
-        for (int c = 0; c < ImGuiCol_COUNT; ++c)
-            if (name == ImGui::GetStyleColorName(c) && v.size() == 4)
-                s->Colors[c] = ImVec4(v[0], v[1], v[2], v[3]);
-        return;
-    }
-    for (const StyleField &f : kStyleFields)
-        if (key == f.name) set_style_values(s, f, v, dpi);
-}
-
-/* The theme from scratch, as Studio's window starts ImGui (a default style scaled to the
- * monitor, then SetupTheme), with the edits on top. Starting from scratch keeps an earlier edit
- * of a field SetupTheme leaves alone out of the base the edits are taken against. */
-static void apply_style(StyleState *st, studio::GuiTheme theme)
-{
-    ImGuiStyle &s   = ImGui::GetStyle();
-    const float dpi = s.FontScaleDpi;
-    s               = ImGuiStyle();
-    s.ScaleAllSizes(dpi);
-    s.FontScaleDpi = dpi;
-    // ImGui sets a zero FontSizeBase from the default font on the next frame; set it now, so
-    // the base holds it too.
-    ImGuiIO      &io   = ImGui::GetIO();
-    const ImFont *font = io.FontDefault            ? io.FontDefault
-                         : io.Fonts->Fonts.empty() ? nullptr
-                                                   : io.Fonts->Fonts[0];
-    if (font && font->LegacySize > 0.0f) s.FontSizeBase = font->LegacySize;
-    studio::SetupTheme(theme);
-    st->base  = s;
-    st->theme = theme;
-    st->dpi   = dpi;
-    for (const auto &[key, values] : st->edits) apply_style_edit(&s, key, values, dpi);
-    // A FontSizeBase set mid-frame is undone by the next PopFont(); ImGui's editor goes this way.
-    s._NextFrameFontSizeBase = s.FontSizeBase;
-    st->dirty                = false;
-}
-
-// The values the style now differs from the theme in; a change is saved with the settings.
-static void capture_style_edits(StyleState *st)
-{
-    const ImGuiStyle                         &s = ImGui::GetStyle();
-    std::map<std::string, std::vector<float>> edits;
-    for (const StyleField &f : kStyleFields) {
-        std::vector<float> now = style_values(s, f, st->dpi);
-        if (now != style_values(st->base, f, st->dpi)) edits[f.name] = std::move(now);
-    }
-    for (int c = 0; c < ImGuiCol_COUNT; ++c) {
-        const ImVec4 &now = s.Colors[c], &was = st->base.Colors[c];
-        if (now.x != was.x || now.y != was.y || now.z != was.z || now.w != was.w)
-            edits[std::string(kStyleColorPrefix) + ImGui::GetStyleColorName(c)] = {
-                now.x, now.y, now.z, now.w
-            };
-    }
-    if (edits != st->edits) {
-        st->edits = std::move(edits);
-        ImGui::MarkIniSettingsDirty();
-    }
-}
-
-// Studio's icon font merged into a UI font, as AddStudioFonts (studio/ux/fonts.cc) adds it.
-static constexpr float   kStudioFontSize     = 16.0f;
-static constexpr float   kStudioIconSize     = 13.0f;
-static constexpr ImWchar kStudioIconRanges[] = { 0xf000, 0xf3ff, 0 };
-
-/* Makes the chosen font io.FontDefault, loading it the first time with Studio's icons merged in;
- * between frames, so the atlas never changes under a frame. An empty choice is Studio's font. */
-static void load_ui_font(StyleState *st)
-{
-    const std::string want =
-      st->font_file.empty() ? "" : std::to_string(st->font_index) + ":" + st->font_file;
-    if (want == st->font_loaded) return;
-    ImGuiIO &io   = ImGui::GetIO();
-    ImFont  *font = nullptr;
-    if (!want.empty()) {
-        if (const auto it = st->fonts.find(want); it != st->fonts.end()) {
-            font = it->second;
-        } else if (std::error_code ec; std::filesystem::is_regular_file(st->font_file, ec)) {
-            ImFontConfig config;
-            config.FontNo          = st->font_index;
-            const std::string stem = std::filesystem::path(st->font_file).stem().string();
-            ImStrncpy(config.Name, stem.c_str(), IM_COUNTOF(config.Name));
-            font = io.Fonts->AddFontFromFileTTF(st->font_file.c_str(), kStudioFontSize, &config);
-            const std::vector<std::byte> icons = studio::LoadFontResource(studio::kIconFontFile);
-            if (font && !icons.empty()) {
-                void *copy = IM_ALLOC(icons.size()); // the atlas frees it
-                std::memcpy(copy, icons.data(), icons.size());
-                ImFontConfig merge;
-                merge.MergeMode = true;
-                ImStrncpy(merge.Name, studio::kIconFontFile, IM_COUNTOF(merge.Name));
-                io.Fonts->AddFontFromMemoryTTF(
-                  copy, static_cast<int>(icons.size()), kStudioIconSize, &merge, kStudioIconRanges
-                );
-            }
-            if (font) st->fonts[want] = font;
-        }
-        if (!font) {
-            MJ_LOG_ERROR("the font '" << st->font_file << "' could not be loaded");
-            st->font_file.clear();
-        }
-    }
-    io.FontDefault  = font; // null: the atlas's first font, Studio's
-    st->font_loaded = font ? want : "";
-    st->dirty       = true; // FontSizeBase follows the default font
-}
-
-/* Studio adds its fonts from memory without names, so ImGui's font list shows them blank; they
- * are named after their files, in the order AddStudioFonts adds them: main, icons merged, mono. */
-static void name_studio_fonts()
-{
-    ImFontAtlas *atlas      = ImGui::GetIO().Fonts;
-    const char  *unmerged[] = { studio::kMainFontFile, studio::kMonoFontFile };
-    std::size_t  next       = 0;
-    for (ImFontConfig &source : atlas->Sources) {
-        if (source.Name[0] != '\0') continue;
-        const char *file = source.MergeMode             ? studio::kIconFontFile
-                           : next < std::size(unmerged) ? unmerged[next++]
-                                                        : nullptr;
-        if (!file) continue;
-        const std::string stem = std::filesystem::path(file).stem().string();
-        ImStrncpy(source.Name, stem.c_str(), IM_COUNTOF(source.Name));
-    }
-}
-
-// The scalable fonts fontconfig knows, by family and style; variable-font instances are left
-// out, as ImGui's rasteriser draws a font's default instance only.
-static std::vector<SystemFont> list_system_fonts()
-{
-    std::vector<SystemFont> fonts;
-    FcConfig               *config = FcInitLoadConfigAndFonts();
-    if (!config) return fonts;
-    FcPattern   *pattern = FcPatternCreate();
-    FcObjectSet *objects =
-      FcObjectSetBuild(FC_FAMILY, FC_STYLE, FC_FILE, FC_INDEX, FC_FONTFORMAT, nullptr);
-    if (FcFontSet *set = FcFontList(config, pattern, objects)) {
-        for (int i = 0; i < set->nfont; ++i) {
-            FcChar8 *family = nullptr, *style = nullptr, *file = nullptr, *format = nullptr;
-            int      index = 0;
-            if (FcPatternGetString(set->fonts[i], FC_FILE, 0, &file) != FcResultMatch
-                || FcPatternGetString(set->fonts[i], FC_FAMILY, 0, &family) != FcResultMatch)
-                continue;
-            FcPatternGetString(set->fonts[i], FC_STYLE, 0, &style);
-            FcPatternGetInteger(set->fonts[i], FC_INDEX, 0, &index);
-            FcPatternGetString(set->fonts[i], FC_FONTFORMAT, 0, &format);
-            const std::string_view fmt = format ? reinterpret_cast<const char *>(format) : "";
-            if ((fmt != "TrueType" && fmt != "CFF") || (index >> 16) != 0) continue;
-            std::string label = reinterpret_cast<const char *>(family);
-            if (style) label += std::string(" ") + reinterpret_cast<const char *>(style);
-            fonts.push_back({ std::move(label), reinterpret_cast<const char *>(file), index });
-        }
-        FcFontSetDestroy(set);
-    }
-    FcObjectSetDestroy(objects);
-    FcPatternDestroy(pattern);
-    FcConfigDestroy(config);
-    std::ranges::sort(fonts, {}, &SystemFont::label);
-    const auto dupes = std::ranges::unique(fonts, {}, &SystemFont::label);
-    fonts.erase(dupes.begin(), dupes.end());
-    return fonts;
-}
-
-/* The style's own section of ImGui's settings, which Studio's SaveSettings writes with the rest
- * of ImGui's: "[MjKdl][Style]", a line per edit ("FrameRounding=3", "Col.Text=1,1,1,1") and
- * "Font=<face index>,<file>". */
-static void register_style_settings(StyleState *st)
-{
-    ImGuiSettingsHandler handler;
-    handler.TypeName   = "MjKdl";
-    handler.TypeHash   = ImHashStr("MjKdl");
-    handler.UserData   = st;
-    handler.ReadInitFn = [](ImGuiContext *, ImGuiSettingsHandler *h) {
-        auto *s = static_cast<StyleState *>(h->UserData);
-        s->edits.clear();
-        s->font_file.clear();
-        s->font_index = 0;
-    };
-    handler.ReadOpenFn = [](ImGuiContext *, ImGuiSettingsHandler *h, const char *name) -> void * {
-        return std::string_view(name) == "Style" ? h->UserData : nullptr;
-    };
-    handler.ReadLineFn = [](ImGuiContext *, ImGuiSettingsHandler *, void *entry, const char *text) {
-        auto                  *s    = static_cast<StyleState *>(entry);
-        const std::string_view line = text;
-        const std::size_t      eq   = line.find('=');
-        if (eq == std::string_view::npos) return;
-        const std::string_view key   = line.substr(0, eq);
-        std::string_view       value = line.substr(eq + 1);
-        if (key == "Font") {
-            const std::size_t comma = value.find(',');
-            if (comma == std::string_view::npos) return;
-            s->font_index = std::atoi(std::string(value.substr(0, comma)).c_str());
-            s->font_file  = std::string(value.substr(comma + 1));
-            return;
-        }
-        std::vector<float> values;
-        while (!value.empty()) {
-            const std::size_t comma = value.find(',');
-            values.push_back(std::strtof(std::string(value.substr(0, comma)).c_str(), nullptr));
-            value.remove_prefix(comma == std::string_view::npos ? value.size() : comma + 1);
-        }
-        s->edits[std::string(key)] = std::move(values);
-    };
-    handler.ApplyAllFn = [](ImGuiContext *, ImGuiSettingsHandler *h) {
-        static_cast<StyleState *>(h->UserData)->dirty = true;
-    };
-    handler.WriteAllFn = [](ImGuiContext *, ImGuiSettingsHandler *h, ImGuiTextBuffer *out) {
-        const auto *s = static_cast<const StyleState *>(h->UserData);
-        if (s->edits.empty() && s->font_file.empty()) return;
-        out->appendf("[%s][Style]\n", h->TypeName);
-        for (const auto &[key, values] : s->edits) {
-            out->appendf("%s=", key.c_str());
-            for (std::size_t i = 0; i < values.size(); ++i)
-                out->appendf(i == 0 ? "%.9g" : ",%.9g", values[i]);
-            out->append("\n");
-        }
-        if (!s->font_file.empty())
-            out->appendf("Font=%d,%s\n", s->font_index, s->font_file.c_str());
-        out->append("\n");
-    };
-    ImGui::AddSettingsHandler(&handler);
-}
-
-/* Studio's LoadSettings, with the style's edits read afresh: an empty or reset file has no
- * section, and ImGui reads nothing from it. */
-static void load_settings(WindowState *ws)
-{
-    ws->style.edits.clear();
-    ws->style.font_file.clear();
-    ws->style.font_index = 0;
-    ws->theme            = studio::LoadSettings(ws->ini_path, ws->default_theme);
-    ws->style.theme      = ws->theme;
-    ws->style.dirty      = true;
-}
-
-/* Before a frame: the chosen font, then the theme with the edits when they are due. A theme
- * picked since (View -> Theme, the Style Editor's Theme) starts afresh, without the edits. */
-static void prepare_style(WindowState *ws)
-{
-    StyleState *st = &ws->style;
-    if (ws->theme != st->theme) {
-        st->edits.clear();
-        st->dirty = true;
-        ImGui::MarkIniSettingsDirty();
-    }
-    load_ui_font(st);
-    if (ImGui::GetStyle().FontScaleDpi != st->dpi) st->dirty = true;
-    if (st->dirty) apply_style(st, ws->theme);
-}
-
-static void style_editor_gui(WindowState *ws)
-{
-    StyleState *st = &ws->style;
-    ImGui::SeparatorText("Studio");
-    ImGui::PushItemWidth(ImGui::GetWindowWidth() * 0.5f);
-    if (ImGui::BeginCombo("Theme", studio::ThemeName(ws->theme))) {
-        for (const studio::GuiTheme theme :
-             { studio::GuiTheme::kLight, studio::GuiTheme::kDark, studio::GuiTheme::kClassic })
-            if (ImGui::Selectable(studio::ThemeName(theme), ws->theme == theme)) ws->theme = theme;
-        ImGui::EndCombo();
-    }
-    ImGui::SetItemTooltip("%s", "Starts afresh from this theme; edits below are dropped");
-
-    const auto        current = std::ranges::find_if(st->system_fonts, [st](const SystemFont &f) {
-        return f.file == st->font_file && f.index == st->font_index;
-    });
-    const std::string preview = st->font_file.empty()               ? "Studio"
-                                : current != st->system_fonts.end() ? current->label
-                                                                    : st->font_file;
-    if (ImGui::BeginCombo("Font", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
-        if (!st->fonts_listed) {
-            st->system_fonts = list_system_fonts();
-            st->fonts_listed = true;
-        }
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        st->font_filter.Draw("##font_filter", -FLT_MIN);
-        if (ImGui::Selectable("Studio", st->font_file.empty())) {
-            st->font_file.clear();
-            st->font_index = 0;
-            ImGui::MarkIniSettingsDirty();
-        }
-        for (const SystemFont &font : st->system_fonts) {
-            if (!st->font_filter.PassFilter(font.label.c_str())) continue;
-            const bool chosen = font.file == st->font_file && font.index == st->font_index;
-            if (ImGui::Selectable(font.label.c_str(), chosen) && !chosen) {
-                st->font_file  = font.file;
-                st->font_index = font.index;
-                ImGui::MarkIniSettingsDirty();
-            }
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::SetItemTooltip("%s", "System fonts (fontconfig), with Studio's icons merged in");
-    ImGui::PopItemWidth();
-    ImGui::TextDisabled("%s", "Edits are kept over the theme and saved with the settings.");
-
-    ImGui::ShowStyleEditor();
-    capture_style_edits(st);
-}
-
 static void select_element(WindowState *ws, mjtObj type, int id)
 {
     ws->element = nullptr;
@@ -1228,6 +768,7 @@ static void handle_mouse(WindowState *ws, const studio::Window &window)
                           || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
     const bool dragging = (mouse_dx != 0.0f || mouse_dy != 0.0f) && any_down;
     if (!any_down) ws->pert.active = 0;
+    const float aspect_ratio = window.GetDrawableAspectRatio();
 
     // Ctrl + drag pushes the selected body, as in Studio; so does a plain left drag in the
     // Perturb section's Force or Torque mode, which leaves the camera where it is.
@@ -1239,7 +780,7 @@ static void handle_mouse(WindowState *ws, const studio::Window &window)
                                         : (io.KeyShift ? mjMOUSE_ROTATE_H : mjMOUSE_ROTATE_V);
         const mjtPertBit active = force ? mjPERT_TRANSLATE : mjPERT_ROTATE;
         if (active != ws->pert.active) studio::InitPerturb(m, d, &ws->cam, &ws->pert, active);
-        studio::MovePerturb(m, d, &ws->cam, &ws->pert, action, mouse_dx, mouse_dy);
+        studio::MovePerturb(m, d, &ws->cam, &ws->pert, action, mouse_dx, mouse_dy, aspect_ratio);
     } else if (dragging && io.KeyCtrl && ws->pert.select > 0) {
         mjtMouse action = mjMOUSE_NONE;
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -1255,7 +796,7 @@ static void handle_mouse(WindowState *ws, const studio::Window &window)
         const mjtPertBit active =
           (action == mjMOUSE_MOVE_V || action == mjMOUSE_MOVE_H) ? mjPERT_TRANSLATE : mjPERT_ROTATE;
         if (active != ws->pert.active) studio::InitPerturb(m, d, &ws->cam, &ws->pert, active);
-        studio::MovePerturb(m, d, &ws->cam, &ws->pert, action, mouse_dx, mouse_dy);
+        studio::MovePerturb(m, d, &ws->cam, &ws->pert, action, mouse_dx, mouse_dy, aspect_ratio);
     }
 
     if (!mode_drag)
@@ -1264,8 +805,9 @@ static void handle_mouse(WindowState *ws, const studio::Window &window)
         );
 
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        const mjrCamera          view_camera = studio::ViewCamera(m, d, &ws->cam, aspect_ratio);
         const studio::PickResult picked =
-          studio::Pick(m, d, &ws->cam, mouse_x, mouse_y, window.GetAspectRatio(), &ws->opt);
+          studio::Pick(m, d, view_camera, mouse_x, mouse_y, aspect_ratio, &ws->opt);
         select_element(ws, mjOBJ_BODY, picked.body);
         if (picked.body >= 0) {
             ws->pert.select     = picked.body;
@@ -1287,8 +829,9 @@ static void handle_mouse(WindowState *ws, const studio::Window &window)
         ImGui::OpenPopup("SceneContextMenu");
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Right)) {
         ImGui::ClosePopupsExceptModals();
+        const mjrCamera          view_camera = studio::ViewCamera(m, d, &ws->cam, aspect_ratio);
         const studio::PickResult picked =
-          studio::Pick(m, d, &ws->cam, mouse_x, mouse_y, window.GetAspectRatio(), &ws->opt);
+          studio::Pick(m, d, view_camera, mouse_x, mouse_y, aspect_ratio, &ws->opt);
         mju_copy3(ws->cam.lookat, picked.point);
         if (picked.body > 0 && io.KeyCtrl) {
             ws->cam.type        = mjCAMERA_TRACKING;
@@ -1522,14 +1065,15 @@ static mujoco::Renderer::View scene_view(
   const WindowState  *ws,
   mujoco::Renderer   *renderer,
   studio::ModelScene *model_scene,
-  const mjvCamera    *camera
+  const mjvCamera    *camera,
+  float               aspect_ratio
 )
 {
     const mjModel         *m = ws->model.get();
     const mjtByte         *f = ws->render_flags;
     mujoco::Renderer::View view;
     view.scene  = renderer->GetSceneHandle("scene");
-    view.camera = mjv_camera2GLCamera(m, ws->data.get(), camera);
+    view.camera = studio::ViewCamera(m, ws->data.get(), camera, aspect_ratio);
     if (f[mjRND_SEGMENT])
         view.draw_mode =
           f[mjRND_IDCOLOR] ? mjDRAW_MODE_SEGMENTATION_BY_ID : mjDRAW_MODE_SEGMENTATION_BY_COLOR;
@@ -1588,7 +1132,9 @@ static std::span<const std::byte> render_offscreen(
     );
     const auto target = off.renderer->GetRenderTargetHandle("view");
     off.renderer->ResizeRenderTarget(target, width, height);
-    mujoco::Renderer::View view = scene_view(ws, off.renderer.get(), off.scene.get(), camera);
+    mujoco::Renderer::View view = scene_view(
+      ws, off.renderer.get(), off.scene.get(), camera, static_cast<float>(width) / height
+    );
     if (draw_mode) view.draw_mode = *draw_mode;
     view.render_target = target;
     off.renderer->Render(std::span(&view, 1));
@@ -1603,20 +1149,6 @@ static void dock_beside_inspector()
         ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_Appearing);
 }
 
-// Studio's picture-in-picture modes: a fixed camera in colour (the window's wireframe or islands
-// kept, as App draws it), depth or segmentation.
-static mjrDrawMode pip_draw_mode(const WindowState *ws, studio::PipState::Mode mode)
-{
-    const mjtByte *f = ws->render_flags;
-    if (mode == studio::PipState::Depth) return mjDRAW_MODE_DEPTH;
-    if (mode == studio::PipState::Segmentation)
-        return f[mjRND_IDCOLOR] ? mjDRAW_MODE_SEGMENTATION_BY_ID
-                                : mjDRAW_MODE_SEGMENTATION_BY_COLOR;
-    if (f[mjRND_WIREFRAME]) return mjDRAW_MODE_WIREFRAME;
-    if (ws->opt.flags[mjVIS_ISLAND]) return mjDRAW_MODE_ISLANDS;
-    return mjDRAW_MODE_DEFAULT;
-}
-
 static void
   upload_camera_view(WindowState *ws, const Gfx &gfx, studio::PipState *pip, int width, int height)
 {
@@ -1625,7 +1157,7 @@ static void
     mjv_defaultCamera(&camera);
     camera.type       = mjCAMERA_FIXED;
     camera.fixedcamid = pip->camera;
-    const auto pixels = render_offscreen(ws, &camera, pip_draw_mode(ws, pip->mode), width, height);
+    const auto pixels = render_offscreen(ws, &camera, pip->draw_mode, width, height);
     if (pixels.size() != static_cast<std::size_t>(width) * height * 3) return;
     /* ImguiBridge::UploadImage replaces a texture whose size changed under the same id and
      * destroys the old one at once, while the UI may still draw it. A new size gets a new id; the
@@ -1658,15 +1190,9 @@ static void camera_view_gui(WindowState *ws, const Gfx &gfx, studio::PipState *p
             if (ImGui::Selectable(camera_name(i).c_str(), pip->camera == i)) pip->camera = i;
         ImGui::EndCombo();
     }
-    static constexpr std::array<const char *, 3> kModes = { "Color", "Depth", "Segmentation" };
     ImGui::SameLine();
     ImGui::SetNextItemWidth(combo_width);
-    if (ImGui::BeginCombo("##mode", kModes[pip->mode])) {
-        for (int i = 0; i < static_cast<int>(kModes.size()); ++i)
-            if (ImGui::Selectable(kModes[i], pip->mode == i))
-                pip->mode = static_cast<studio::PipState::Mode>(i);
-        ImGui::EndCombo();
-    }
+    studio::ImGui_EnumCombo<mjrDrawMode>("##mode", pip->draw_mode);
     const int width  = static_cast<int>(avail);
     const int height = aspect > 0.0f ? static_cast<int>(avail / aspect) : width;
     upload_camera_view(ws, gfx, pip, width, height);
@@ -2283,7 +1809,7 @@ static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
             if (ImGui::MenuItem("Save Config")) studio::SaveSettings(ws->theme, ws->ini_path);
             if (ImGui::MenuItem("Reset Config")) {
                 studio::ResetConfig(ws->ini_path);
-                load_settings(ws);
+                ws->theme = studio::LoadSettings(ws->ini_path, ws->default_theme);
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Options", "Tab", ws->options_panel))
@@ -2345,9 +1871,6 @@ static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
         if (ImGui::BeginMenu("Help")) {
             if (ImGui::MenuItem("Help", "F1", ws->help)) toggle_window(ws->help);
             ImGui::Separator();
-            if (ImGui::MenuItem("Style Editor", "", ws->style_editor))
-                ws->style_editor = !ws->style_editor;
-            ImGui::Separator();
             const std::string wrapper = std::string("mj_kdl_wrapper ") + version();
             const std::string mujoco  = std::string("MuJoCo ") + mj_versionString();
             ImGui::MenuItem(wrapper.c_str(), nullptr, false, false);
@@ -2394,7 +1917,7 @@ static void file_dialog_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
                 break;
             case WindowState::kLoadConfig:
                 ws->ini_path = res.path;
-                load_settings(ws);
+                ws->theme    = studio::LoadSettings(ws->ini_path, ws->default_theme);
                 break;
             default:
                 break;
@@ -2461,20 +1984,6 @@ static void toolbar_gui(WindowState *ws, Commands *cmd)
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
-}
-
-// Studio's App::StatusBarGui.
-static void status_bar_gui(WindowState *ws)
-{
-    if (ImGui::BeginTable("##StatusBarTable", 2)) {
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableNextColumn();
-        ImGui::Text(ws->paused() ? "Paused" : "Running");
-        ImGui::TableNextColumn();
-        studio::Console::Get().StatusGui(&ws->console);
-        ImGui::EndTable();
-    }
 }
 
 // Studio's App::HelpGui.
@@ -2921,6 +2430,7 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
         ws->frame_pending = 0;
         return;
     }
+    studio::SetupTheme(ws->theme);
     ImGui::GetIO().FontGlobalScale = ws->font_scale;
 
     /* The dock splitters keep each side at least the style's WindowMinSize wide, read while the
@@ -2939,7 +2449,9 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
     ImGui::PushStyleVar(
       ImGuiStyleVar_WindowMinSize, ImVec2(panel_min, ImGui::GetStyle().WindowMinSize.y)
     );
-    const ImVec4 workspace_rect = studio::ConfigureDockingLayout(ws->toolbar, ws->status_bar);
+    const ImVec4 workspace_rect = studio::ConfigureDockingLayout(
+      ws->toolbar, ws->status_bar ? studio::StatusBarHeight() : 0.0f
+    );
     ImGui::PopStyleVar();
     mjModel *m = ws->model.get();
     mjData  *d = ws->data.get();
@@ -2957,12 +2469,14 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
         ImGui::End();
     }
     if (ws->status_bar) {
-        studio::ScopedStyle style;
-        style.Var(ImGuiStyleVar_CellPadding, ImVec2(0, 0));
-        style.Var(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
-        style.Var(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        if (ImGui::Begin("StatusBar")) status_bar_gui(ws);
-        ImGui::End();
+        if (studio::BeginStatusBarWindow()) {
+            ImGui::TextUnformatted(ws->paused() ? "Paused" : "Running");
+            studio::EndStatusBarWindow();
+        }
+        if (studio::BeginStatusBarWindow(studio::StatusBarAlignment::kRight)) {
+            studio::Console::Get().StatusGui(&ws->console);
+            studio::EndStatusBarWindow();
+        }
     }
 
     const float           min_width = studio::GetExpectedLabelWidth();
@@ -3162,12 +2676,6 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
 
     file_dialog_gui(ws, cmd, gfx);
 
-    if (ws->style_editor) {
-        dock_beside_inspector();
-        if (ImGui::Begin("Style Editor", &ws->style_editor)) style_editor_gui(ws);
-        ImGui::End();
-    }
-
     if (mjrfScene *scene = gfx.renderer->GetScene("scene")) {
         if (ImGui::BeginMainMenuBar()) {
             if (ImGui::BeginMenu("Plugins")) {
@@ -3178,7 +2686,16 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
             ImGui::EndMainMenuBar();
         }
         if (ws->filament_editor) {
-            if (ImGui::Begin("Filament", &ws->filament_editor)) mujoco::DrawSceneEditor(scene);
+            if (ImGui::Begin("Filament", &ws->filament_editor)) {
+                // libmujoco_filament holds an ImGui of its own, which takes this one's context.
+                ImGuiMemAllocFunc alloc     = nullptr;
+                ImGuiMemFreeFunc  release   = nullptr;
+                void             *user_data = nullptr;
+                ImGui::GetAllocatorFunctions(&alloc, &release, &user_data);
+                mujoco::DrawSceneEditor(
+                  scene, ImGui::GetCurrentContext(), alloc, release, user_data
+                );
+            }
             ImGui::End();
         }
     }
@@ -3320,7 +2837,10 @@ static void render(WindowState *ws, const Gfx &gfx)
     gfx.bridge->Update();
 
     std::vector<mujoco::Renderer::View> views;
-    if (ws->scene) views.push_back(scene_view(ws, gfx.renderer, ws->scene.get(), &ws->cam));
+    if (ws->scene)
+        views.push_back(scene_view(
+          ws, gfx.renderer, ws->scene.get(), &ws->cam, gfx.window->GetDrawableAspectRatio()
+        ));
     views.push_back(ux_view(gfx.renderer, viewport.width, viewport.height));
     gfx.renderer->ResizeRenderTarget(
       mujoco::Renderer::kWindowRenderTarget, viewport.width, viewport.height
@@ -3383,7 +2903,7 @@ static void window_main(ViewerImpl *impl)
         impl->started_cv.notify_all();
         return;
     }
-    register_asset_providers();
+    studio::RegisterProviders();
     studio::Console::Init();
     // open_viewer() waits for this thread to start, so the caller's settings hold still here.
     const Viewer  &settings = *impl->owner;
@@ -3410,14 +2930,12 @@ static void window_main(ViewerImpl *impl)
 
     // By default Studio's own settings file, so the layout and theme carry over between the two.
     WindowState ws;
-    ws.ini_path      = settings.ini_path.empty() ? studio::GetDefaultIniPath() : settings.ini_path;
-    ws.default_theme = settings.theme == ViewerTheme::Light     ? studio::GuiTheme::kLight
-                       : settings.theme == ViewerTheme::Classic ? studio::GuiTheme::kClassic
-                                                                : studio::GuiTheme::kDark;
-    name_studio_fonts();
-    register_style_settings(&ws.style);
-    load_settings(&ws);
-    ws.framing_frames           = settings.framing_frames;
+    ws.ini_path       = settings.ini_path.empty() ? studio::GetDefaultIniPath() : settings.ini_path;
+    ws.default_theme  = settings.theme == ViewerTheme::Light     ? studio::GuiTheme::kLight
+                        : settings.theme == ViewerTheme::Classic ? studio::GuiTheme::kClassic
+                                                                 : studio::GuiTheme::kDark;
+    ws.theme          = studio::LoadSettings(ws.ini_path, ws.default_theme);
+    ws.framing_frames = settings.framing_frames;
     ws.min_panel_width          = settings.min_panel_width;
     ws.joint_limit_margin       = std::clamp(settings.joint_limit_margin, 0.0, 0.5);
     ws.joint_limit_highlight    = settings.joint_limit_highlight;
@@ -3460,7 +2978,6 @@ static void window_main(ViewerImpl *impl)
 
     auto last = std::chrono::steady_clock::now();
     while (!impl->stop) {
-        prepare_style(&ws);
         if (window.NewFrame() == studio::Window::kQuitting) break;
         const auto   now = std::chrono::steady_clock::now();
         const double dt  = std::chrono::duration<double>(now - last).count();
@@ -3526,7 +3043,6 @@ static void window_main(ViewerImpl *impl)
     mjv_freeScene(&ws.plugin_scene);
     // As Studio's App on exit: ImGui's autosave runs on a timer, so the last changes would be lost.
     studio::SaveSettings(ws.theme, ws.ini_path);
-    ImGui::RemoveSettingsHandler("MjKdl"); // it points into ws, which goes before ImGui's context
     ImPlot::DestroyContext();
     impl->closed = true;
 }
@@ -3553,7 +3069,8 @@ Status open_viewer(Viewer *v, Env *env, const char *title)
     publish(impl, env);
 
     EnvHooks &hooks  = env->hooks[impl];
-    hooks.on_step    = [impl](Env *e, bool *integrate) { return on_step(impl, e, integrate); };
+    hooks.on_poll    = [impl](Env *e, bool *run) { return on_poll(impl, e, run); };
+    hooks.on_step    = [impl](Env *e, bool integrate) { on_step(impl, e, integrate); };
     hooks.on_rebuild = [impl](Env *) {
         // Camera, actuator and body ids move with a recompile, so none of them carries over.
         if (impl->recording) {
@@ -3577,7 +3094,10 @@ Status open_viewer(Viewer *v, Env *env, const char *title)
         impl->env = nullptr;
     };
 
-    impl->thread = std::thread(window_main, impl);
+    impl->thread = std::thread([impl] {
+        window_main(impl);
+        SDL_TLSCleanup(); // SDL frees its per-thread data only on threads it made
+    });
     std::string error;
     {
         std::unique_lock<std::mutex> lock(impl->mtx);

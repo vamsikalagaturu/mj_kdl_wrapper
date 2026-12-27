@@ -6,4 +6,4 @@ repositories:
   third_party/mujoco:
     type: git
     url: https://github.com/google-deepmind/mujoco.git
-    version: 4.0.1
+    version: 4.2.0

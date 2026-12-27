@@ -17,7 +17,7 @@ core library. As in C++, one `Env` owns the MuJoCo `mjModel`/`mjData` and its ro
 values come back through the upstream `PyKDL` module. The wheel also binds the C++ viewer
 and recorder: `mjk.Viewer` is the same MuJoCo Studio window as `mj_kdl::Viewer`, and
 `mjk.VideoRecorder` the same Filament recorder as `mj_kdl::VideoRecorder`. Python >= 3.12,
-`mujoco==4.0.1`.
+`mujoco==4.2.0`.
 
 The wheel bundles `PyKDL` as a top-level extension module built from the same
 Orocos KDL fork as the wrapper. `import PyKDL` works after installation, but
@@ -393,6 +393,19 @@ instant; it never sleeps, so a loop needs its own end condition. With a viewer o
 returns `False` once the window is closed, and `viewer.pace()` after it paces the loop (see
 Viewer Controls below).
 
+`env.poll()` opens a tick before it is computed and returns a `RunState`, so a loop holds its
+controllers while the viewer is paused (see [Loop Pacing](@ref page_howto_pacing)); without it,
+`env.step()` polls itself:
+
+```python
+while (state := env.poll()) != mjk.RunState.Stopped:
+    if state == mjk.RunState.Run:
+        env.update()
+        # compute commands
+        env.step()
+    viewer.pace()
+```
+
 Use `set_joint_pos(q)` to seed joint state directly in KDL order:
 
 ```python
@@ -423,9 +436,10 @@ info = env.reset(opts)
 readings from the reset state (so the first command holds the pose), then calls the optional
 reset hook, then reads the measurements back. A command the hook primes is kept; a POSITION
 robot the hook moves needs its `jnt_pos_cmd` set there too. The viewer's reset button
-does the same. An exception the hook raises comes out of `reset()` (or of the `env.step()`
-that ran a UI reset) after the measurements have been read back; `env.on_reset` reads `None` until
-set, and `close()` drops it.
+does the same. An exception the hook raises comes out of `reset()` (or of the `env.poll()` or
+`env.step()` that ran a UI reset) after the measurements have been read back; `env.on_reset` reads
+`None` until set, and `close()` drops it. `env.on_state_edit`, a callable without arguments, is
+called when the user loads a frame of the viewer's history or edits its State panel.
 `ResetContext.options` and `ResetContext.info` are a copy of the reset request and its result,
 safe to keep after the hook returns. `ResetOptions.use_keyframe = False` forces a default
 MuJoCo reset instead of loading a keyframe.
