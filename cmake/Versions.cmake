@@ -1,4 +1,4 @@
-set(MJ_KDL_VERSION "0.6.0")
+set(MJ_KDL_VERSION "0.6.1")
 # Must match the tag mj_kdl_wrapper.repos checks out into third_party/mujoco.
 set(MJ_KDL_MUJOCO_VERSION "4.2.0")
 # Of the release archives, from the .sha256 files published beside them.
