@@ -162,11 +162,12 @@ static KDL::Rotation mj_quat_to_kdl_rot(const double *q)
     return KDL::Rotation::Quaternion(q[1], q[2], q[3], q[0]);
 }
 
-static KDL::Rotation mj_xmat_to_kdl_rot(const double *m)
+// A frame from mjData's xpos/xmat or site_xpos/site_xmat.
+static KDL::Frame mj_to_kdl_frame(const double *pos, const double *mat)
 {
-    KDL::Rotation r;
-    std::ranges::copy(std::span(m, 9), r.data);
-    return r;
+    KDL::Frame f(KDL::Vector(pos[0], pos[1], pos[2]));
+    std::copy_n(mat, 9, f.M.data);
+    return f;
 }
 
 using MjSpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
@@ -380,32 +381,15 @@ static Status add_objects_to_spec(mjSpec *spec, const std::vector<SceneObject> &
             }
             // The scene's colour wins over the asset's: every geom under the root takes it.
             if (attached && obj.has_rgba) {
-                std::function<void(mjsBody *)> recolour = [&](mjsBody *body) {
-                    for (mjsElement *el = mjs_firstChild(body, mjOBJ_GEOM, 0); el;
-                         el             = mjs_nextChild(body, el, 0)) {
-                        mjsGeom *g = mjs_asGeom(el);
-                        for (int k = 0; k < 4; ++k) g->rgba[k] = obj.rgba[k];
-                    }
-                    for (mjsElement *el = mjs_firstChild(body, mjOBJ_BODY, 0); el;
-                         el             = mjs_nextChild(body, el, 0)) {
-                        recolour(mjs_asBody(el));
-                    }
-                };
-                recolour(attached);
+                for (mjsElement *el = mjs_firstChild(attached, mjOBJ_GEOM, 1); el;
+                     el             = mjs_nextChild(attached, el, 1))
+                    std::ranges::copy(obj.rgba, mjs_asGeom(el)->rgba);
             }
             // Free like a non-fixed primitive, unless the asset roots a joint of its own.
-            if (attached && !obj.fixed) {
-                bool has_joint = false;
-                for (mjsElement *el = mjs_firstChild(attached, mjOBJ_JOINT, 0); el;
-                     el             = mjs_nextChild(attached, el, 0)) {
-                    has_joint = true;
-                    break;
-                }
-                if (!has_joint) {
-                    mjsJoint *fj = mjs_addJoint(attached, nullptr);
-                    mjs_setString(mjs_getName(fj->element), (obj.name + "_free").c_str());
-                    fj->type = mjJNT_FREE;
-                }
+            if (attached && !obj.fixed && !mjs_firstChild(attached, mjOBJ_JOINT, 0)) {
+                mjsJoint *fj = mjs_addJoint(attached, nullptr);
+                mjs_setString(mjs_getName(fj->element), (obj.name + "_free").c_str());
+                fj->type = mjJNT_FREE;
             }
             continue;
         }
@@ -607,26 +591,6 @@ static void add_ready_sites(
     }
 }
 
-static void add_sites_to_spec(
-  mjSpec                                   *spec,
-  const std::vector<SiteSpec>              &sites,
-  const std::map<std::string, std::string> &prefixes
-)
-{
-    for (const auto &ss : sites) {
-        std::string body_name, name;
-        mjsBody    *body = nullptr;
-        if (compose_name(prefixes, { ss.instance, ss.body, ElementKind::Body }, &body_name)
-            && compose_name(prefixes, { ss.instance, ss.name, ElementKind::Site }, &name))
-            body = mjs_findBody(spec, body_name.c_str());
-        if (!body) {
-            MJ_LOG_WARN("site '" << ss.name << "': no body '" << ss.body << "' in the scene");
-            continue;
-        }
-        add_site_to_spec(spec, body, ss, name);
-    }
-}
-
 // spec is always deleted. A compiled model cannot be saved to XML without its spec.
 static std::unordered_map<const mjModel *, MjSpecPtr> g_model_specs;
 static std::mutex                                     g_model_specs_mtx; // Envs on many threads
@@ -661,34 +625,6 @@ static Status compile_and_make_data(mjSpec *spec, mjModel **out_model, mjData **
     return {};
 }
 
-static bool
-  get_site_frame_in_body(Env *env, const char *body_name, const char *site_name, KDL::Frame *out)
-{
-    if (!body_name || !site_name || !out) return false;
-
-    ensure_kinematics(env);
-    const mjModel *model   = env->model;
-    const mjData  *data    = env->data;
-    int            body_id = mj_name2id(model, mjOBJ_BODY, body_name);
-    int            site_id = mj_name2id(model, mjOBJ_SITE, site_name);
-    if (body_id < 0 || site_id < 0) return false;
-
-    const double *body_pos = data->xpos + 3 * body_id;
-    const double *site_pos = data->site_xpos + 3 * site_id;
-
-    KDL::Frame world_T_body(
-      mj_xmat_to_kdl_rot(data->xmat + 9 * body_id),
-      KDL::Vector(body_pos[0], body_pos[1], body_pos[2])
-    );
-    KDL::Frame world_T_site(
-      mj_xmat_to_kdl_rot(data->site_xmat + 9 * site_id),
-      KDL::Vector(site_pos[0], site_pos[1], site_pos[2])
-    );
-
-    *out = world_T_body.Inverse() * world_T_site;
-    return true;
-}
-
 // MuJoCo orders bodies parent before child, so one forward pass finds the subtree.
 static std::vector<int> collect_subtree(const mjModel *model, int root_bid)
 {
@@ -702,8 +638,22 @@ static std::vector<int> collect_subtree(const mjModel *model, int root_bid)
     return result;
 }
 
-/* The bodies' lumped inertia in tip_body's frame; needs xpos/xmat current (mj_forward).
- * xmat[9*b] is body-to-world, row-major: R[r][c] = xmat[9*b + 3*r + c]. */
+static KDL::RigidBodyInertia mj_body_inertia(const mjModel *model, int bid)
+{
+    const double    *com       = model->body_ipos + 3 * bid;
+    const double    *principal = model->body_inertia + 3 * bid;
+    const KDL::Frame body_T_inertial(
+      mj_quat_to_kdl_rot(model->body_iquat + 4 * bid), KDL::Vector(com[0], com[1], com[2])
+    );
+    return body_T_inertial
+           * KDL::RigidBodyInertia(
+             model->body_mass[bid],
+             KDL::Vector::Zero(),
+             KDL::RotationalInertia(principal[0], principal[1], principal[2])
+           );
+}
+
+// The bodies' lumped inertia in tip_bid's frame; needs xpos/xmat current.
 static KDL::RigidBodyInertia compute_tool_inertia(
   const mjModel          *model,
   const mjData           *data,
@@ -711,100 +661,14 @@ static KDL::RigidBodyInertia compute_tool_inertia(
   const std::vector<int> &tool_bodies
 )
 {
-    double total_mass = 0.0;
-    double com_w[3]   = {};
-    for (int b : tool_bodies) {
-        double m = model->body_mass[b];
-        total_mass += m;
-        const double *xp = &data->xpos[3 * b];
-        const double *xm = &data->xmat[9 * b];
-        const double *ip = &model->body_ipos[3 * b]; // COM in body frame
-        for (int a = 0; a < 3; ++a)
-            com_w[a] +=
-              m * (xp[a] + xm[3 * a] * ip[0] + xm[3 * a + 1] * ip[1] + xm[3 * a + 2] * ip[2]);
-    }
-    if (total_mass <= 0.0) return KDL::RigidBodyInertia::Zero();
-    for (double &v : com_w) v /= total_mass;
-
-    // About com_w, in the world frame.
-    double I_w[3][3] = {};
-    for (int b : tool_bodies) {
-        double        m  = model->body_mass[b];
-        const double *xp = &data->xpos[3 * b];
-        const double *xm = &data->xmat[9 * b];
-        const double *ip = &model->body_ipos[3 * b];
-
-        double r[3];
-        for (int a = 0; a < 3; ++a)
-            r[a] = xp[a] + xm[3 * a] * ip[0] + xm[3 * a + 1] * ip[1] + xm[3 * a + 2] * ip[2];
-
-        // Rf * diag(id) * Rf^T, with Rf = xmat * iquat_R from principal axes to world.
-        KDL::Rotation iR = mj_quat_to_kdl_rot(&model->body_iquat[4 * b]);
-        const double *id = &model->body_inertia[3 * b];
-        double        Rf[3][3];
-        for (int row = 0; row < 3; ++row)
-            for (int col = 0; col < 3; ++col) {
-                Rf[row][col] = 0.0;
-                for (int k = 0; k < 3; ++k) Rf[row][col] += xm[3 * row + k] * iR(k, col);
-            }
-        double I_b[3][3] = {};
-        for (int row = 0; row < 3; ++row)
-            for (int col = 0; col < 3; ++col)
-                for (int k = 0; k < 3; ++k) I_b[row][col] += Rf[row][k] * id[k] * Rf[col][k];
-
-        // Parallel-axis theorem.
-        double d[3] = { r[0] - com_w[0], r[1] - com_w[1], r[2] - com_w[2] };
-        double d2   = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        for (int a = 0; a < 3; ++a)
-            for (int c = 0; c < 3; ++c) {
-                I_w[a][c] += I_b[a][c];
-                I_w[a][c] += m * ((a == c ? d2 : 0.0) - d[a] * d[c]);
-            }
-    }
-
-    const double *txm = &data->xmat[9 * tip_bid];
-    const double *txp = &data->xpos[3 * tip_bid];
-
-    // com_tip = R_tip^T * (com_w - tip_pos);   R_tip^T[a][j] = txm[3*j+a]
-    double      dv[3] = { com_w[0] - txp[0], com_w[1] - txp[1], com_w[2] - txp[2] };
-    KDL::Vector com_tip(
-      txm[0] * dv[0] + txm[3] * dv[1] + txm[6] * dv[2],
-      txm[1] * dv[0] + txm[4] * dv[1] + txm[7] * dv[2],
-      txm[2] * dv[0] + txm[5] * dv[1] + txm[8] * dv[2]
-    );
-
-    // I_tip = R_tip^T * I_w * R_tip;   I_tip[a][c] = sum_{j,k} txm[3j+a]*I_w[j][k]*txm[3k+c]
-    double I_t[3][3] = {};
-    for (int a = 0; a < 3; ++a)
-        for (int c = 0; c < 3; ++c)
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k)
-                    I_t[a][c] += txm[3 * j + a] * I_w[j][k] * txm[3 * k + c];
-
-    return KDL::RigidBodyInertia(
-      total_mass,
-      com_tip,
-      KDL::RotationalInertia(I_t[0][0], I_t[1][1], I_t[2][2], I_t[0][1], I_t[0][2], I_t[1][2])
-    );
+    const auto world_T = [data](int b) {
+        return mj_to_kdl_frame(data->xpos + 3 * b, data->xmat + 9 * b);
+    };
+    const KDL::Frame      tip_T_world = world_T(tip_bid).Inverse();
+    KDL::RigidBodyInertia sum         = KDL::RigidBodyInertia::Zero();
+    for (int b : tool_bodies) sum = sum + tip_T_world * world_T(b) * mj_body_inertia(model, b);
+    return sum;
 }
-
-static KDL::RigidBodyInertia mj_body_inertia(const mjModel *model, int bid)
-{
-    double        mass    = model->body_mass[bid];
-    const double *ip      = &model->body_ipos[3 * bid];
-    KDL::Rotation iR      = mj_quat_to_kdl_rot(&model->body_iquat[4 * bid]);
-    const double *id      = &model->body_inertia[3 * bid];
-    double        I[3][3] = {};
-    for (int a = 0; a < 3; a++)
-        for (int b = 0; b < 3; b++)
-            for (int c = 0; c < 3; c++) I[a][b] += iR(a, c) * id[c] * iR(b, c);
-    return KDL::RigidBodyInertia(
-      mass,
-      KDL::Vector(ip[0], ip[1], ip[2]),
-      KDL::RotationalInertia(I[0][0], I[1][1], I[2][2], I[0][1], I[0][2], I[1][2])
-    );
-}
-
 
 // The mode an actuator gives on its own: a position servo (fixed gain kp, affine bias
 // [0, -kp, -kv]) is POSITION, a motor (fixed gain, no bias) is TORQUE; -1 for anything else.
@@ -1488,9 +1352,8 @@ Status
     }
 
     if (Status s = add_cameras_to_spec(scene.get(), sc->cameras, prefixes); !s) return s;
-    // Whatever is still pending: a site whose body no robot or object ever brought in, reported
-    // here rather than dropped in silence.
-    if (!pending_sites.empty()) add_sites_to_spec(scene.get(), pending_sites, prefixes);
+    for (const SiteSpec &ss : pending_sites)
+        MJ_LOG_WARN("site '" << ss.name << "': no body '" << ss.body << "' in the scene");
     // compile_and_make_data takes ownership of the raw spec and always deletes it.
     if (Status s = compile_and_make_data(scene.release(), out_model, out_data); !s) return s;
     if (resolver) *resolver = SceneResolver{ *out_model, std::move(prefixes) };
@@ -1532,8 +1395,7 @@ Status resolve(const SceneResolver *resolver, const ElementRef &ref, std::string
     return {};
 }
 
-static bool rebind_scene(Env *env);
-
+static void   rebind_scene(Env *env);
 static Status resolve_ft(const mjModel *m, ForceTorqueSensor *sensor);
 static void   set_gravity_compensation(Robot *r, bool on);
 
@@ -1686,9 +1548,7 @@ bool get_site_frame(Env *env, const char *site_name, KDL::Frame *out)
     if (sid < 0) return false;
 
     ensure_kinematics(env);
-    const double *p = env->data->site_xpos + 3 * sid;
-    const double *R = env->data->site_xmat + 9 * sid;
-    *out            = KDL::Frame(mj_xmat_to_kdl_rot(R), KDL::Vector(p[0], p[1], p[2]));
+    *out = mj_to_kdl_frame(env->data->site_xpos + 3 * sid, env->data->site_xmat + 9 * sid);
     return true;
 }
 
@@ -1700,9 +1560,7 @@ bool get_body_frame(Env *env, const char *body_name, KDL::Frame *out)
     if (bid < 0) return false;
 
     ensure_kinematics(env);
-    const double *p = env->data->xpos + 3 * bid;
-    const double *R = env->data->xmat + 9 * bid;
-    *out            = KDL::Frame(mj_xmat_to_kdl_rot(R), KDL::Vector(p[0], p[1], p[2]));
+    *out = mj_to_kdl_frame(env->data->xpos + 3 * bid, env->data->xmat + 9 * bid);
     return true;
 }
 
@@ -1859,20 +1717,16 @@ static Status configure_from_mjcf(
     if (Status s = resolve_robot_joints(r, ""); !s) return s;
     if (Status s = resolve_ft_sensors(r, tool, pfx); !s) return s;
 
-    KDL::Frame tip_T_tcp = KDL::Frame::Identity();
-    bool       has_tcp   = false;
     if (has_tcp_site) {
-        if (!get_site_frame_in_body(env, tip.c_str(), tcp_site.c_str(), &tip_T_tcp)) {
+        KDL::Frame world_T_tip, world_T_tcp;
+        if (!get_body_frame(env, tip.c_str(), &world_T_tip)
+            || !get_site_frame(env, tcp_site.c_str(), &world_T_tcp))
             MJ_FAIL("tcp_site '" << tcp_site << "' or tip body '" << tip << "' not found in model");
-        }
-        has_tcp          = true;
-        r->tip_T_tcp     = tip_T_tcp;
+        r->tip_T_tcp     = world_T_tip.Inverse() * world_T_tcp;
         r->has_tcp_frame = true;
         r->tcp_site      = tcp_site;
     } else if (tool && !Equal(tool->tcp_frame, KDL::Frame::Identity(), tool->tcp_identity_tol)) {
-        tip_T_tcp        = tool->tcp_frame;
-        has_tcp          = true;
-        r->tip_T_tcp     = tip_T_tcp;
+        r->tip_T_tcp     = tool->tcp_frame;
         r->has_tcp_frame = true;
     }
 
@@ -1893,17 +1747,17 @@ static Status configure_from_mjcf(
         // Fixed joints do not count: n_joints remains the same after addSegment.
     }
 
-    if (has_tcp) {
+    if (r->has_tcp_frame) {
         const std::string seg_name = has_tcp_site ? tcp_site : "tcp";
-        r->chain.addSegment(KDL::Segment(seg_name, KDL::Joint(KDL::Joint::None), tip_T_tcp));
+        r->chain.addSegment(KDL::Segment(seg_name, KDL::Joint(KDL::Joint::None), r->tip_T_tcp));
     }
 
     MJ_LOG_INFO(
       "chain ready: " << r->n_joints << " joints [" << base << " -> " << tip << "]"
                       << (has_tool_body ? " + tool '" + tool_body + "'" : "")
-                      << (has_tcp ? (has_tcp_site ? " tcp site '" + tcp_site + "'"
-                                                  : std::string(" tcp frame (manual)"))
-                                  : "")
+                      << (has_tcp_site        ? " tcp site '" + tcp_site + "'"
+                          : r->has_tcp_frame ? " tcp frame (manual)"
+                                             : "")
     );
     return {};
 }
@@ -2012,41 +1866,23 @@ static Status name_tool(const Env *env, const ToolFrameRef &tool, ToolFrameSpec 
 {
     out->tcp_frame        = tool.tcp_frame;
     out->tcp_identity_tol = tool.tcp_identity_tol;
-    if (tool.tool_body) {
-        if (Status s =
-              resolve_role(env, *tool.tool_body, ElementKind::Body, "tool_body", &out->tool_body);
-            !s)
-            return s;
-    }
-    if (tool.tcp_site) {
-        if (Status s =
-              resolve_role(env, *tool.tcp_site, ElementKind::Site, "tcp_site", &out->tcp_site);
-            !s)
-            return s;
-    }
+    // The first failure stays; the calls after it do nothing.
+    Status     s;
+    const auto take =
+      [&](const ElementRef &ref, ElementKind kind, const char *role, std::string *name) {
+          if (s) s = resolve_role(env, ref, kind, role, name);
+      };
+    if (tool.tool_body) take(*tool.tool_body, ElementKind::Body, "tool_body", &out->tool_body);
+    if (tool.tcp_site) take(*tool.tcp_site, ElementKind::Site, "tcp_site", &out->tcp_site);
     for (const ForceTorqueSensorRef &ft : tool.ft_sensors) {
         ForceTorqueSensorSpec spec;
         spec.name = ft.name;
-        if (Status s = resolve_role(
-              env, ft.force_sensor, ElementKind::Sensor, "force_sensor", &spec.force_sensor
-            );
-            !s)
-            return s;
-        if (Status s = resolve_role(
-              env, ft.torque_sensor, ElementKind::Sensor, "torque_sensor", &spec.torque_sensor
-            );
-            !s)
-            return s;
-        if (ft.frame_site) {
-            if (Status s = resolve_role(
-                  env, *ft.frame_site, ElementKind::Site, "frame_site", &spec.frame_site
-                );
-                !s)
-                return s;
-        }
+        take(ft.force_sensor, ElementKind::Sensor, "force_sensor", &spec.force_sensor);
+        take(ft.torque_sensor, ElementKind::Sensor, "torque_sensor", &spec.torque_sensor);
+        if (ft.frame_site) take(*ft.frame_site, ElementKind::Site, "frame_site", &spec.frame_site);
         out->ft_sensors.push_back(std::move(spec));
     }
-    return {};
+    return s;
 }
 
 Status init_robot_from_mjcf(
@@ -2142,22 +1978,23 @@ void set_joint_pos(Robot *r, const KDL::JntArray &q)
     for (int i = 0; i < n; ++i) r->data->qpos[r->_impl->kdl_to_mj_qpos[i]] = q(i);
 }
 
+static int free_joint_of_body(const mjModel *model, int bid)
+{
+    const int start = model->body_jntadr[bid];
+    const int count = model->body_jntnum[bid];
+    for (int k = 0; k < count; ++k) {
+        if (model->jnt_type[start + k] == mjJNT_FREE) return start + k;
+    }
+    return -1;
+}
+
 void set_body_pose(Env *env, const char *body_name, const double pos[3], const double *quat)
 {
     if (!env || !env->model || !body_name) return;
     const mjModel *model = env->model;
     mjData        *data  = env->data;
-    int            bid   = mj_name2id(model, mjOBJ_BODY, body_name);
-    if (bid < 0) return;
-    int jnt_start = model->body_jntadr[bid];
-    int jnt_count = model->body_jntnum[bid];
-    int jid       = -1;
-    for (int k = 0; k < jnt_count; ++k) {
-        if (model->jnt_type[jnt_start + k] == mjJNT_FREE) {
-            jid = jnt_start + k;
-            break;
-        }
-    }
+    const int      bid   = mj_name2id(model, mjOBJ_BODY, body_name);
+    const int      jid   = bid >= 0 ? free_joint_of_body(model, bid) : -1;
     if (jid < 0) return;
     int qadr             = model->jnt_qposadr[jid];
     int dadr             = model->jnt_dofadr[jid];
@@ -2272,10 +2109,8 @@ class InUserHook
 };
 
 /* What reset() restores. Each part's runtime state lives in one struct that is assigned afresh,
- * so a field added to it is reset without a line here; a part handed to reset_parts() without a
- * reset_part() overload does not compile. A robot's ports are the exception: callers hold
- * pointers into them, so seed_ports() rewrites them in place and a new field needs a line.
- */
+ * so a field added to it is reset without a line here. A robot's ports are the exception: callers
+ * hold pointers into them, so seed_ports() rewrites them in place and a new field needs a line. */
 static void reset_part(std::vector<Robot *> &robots, Env *env)
 {
     for (Robot *r : robots) {
@@ -2310,14 +2145,6 @@ static void reset_part(SceneState &scene, Env *env)
     }
 }
 
-template<class Part>
-concept Resettable = requires(Part &part, Env *env) { reset_part(part, env); };
-
-template<Resettable... Parts> static void reset_parts(Env *env, Parts &...parts)
-{
-    (reset_part(parts, env), ...);
-}
-
 static void apply_robot(Robot *r);
 
 ResetInfo reset(Env *env, const ResetOptions *options)
@@ -2339,7 +2166,8 @@ ResetInfo reset(Env *env, const ResetOptions *options)
 
     mj_forward(model, data);
     record_kinematics(env);
-    reset_parts(env, env->robots, env->scene);
+    reset_part(env->robots, env);
+    reset_part(env->scene, env);
     for_each_hook(env, &EnvHooks::on_reset, [env](const auto &fn) { fn(env); });
 
     // After the re-seed, so the hook can prime commands; what it moves is read back below.
@@ -2558,14 +2386,15 @@ void update(Env *env)
     apply_scene(env);
 }
 
-static int free_joint_of_body(const mjModel *model, int bid)
+// A new slot at the end of slots; nullptr, logged as fn's error, when its name is bound already.
+template<class Slot>
+static Slot *add_slot(std::deque<Slot> &slots, const char *fn, const char *kind, Slot slot)
 {
-    const int start = model->body_jntadr[bid];
-    const int count = model->body_jntnum[bid];
-    for (int k = 0; k < count; ++k) {
-        if (model->jnt_type[start + k] == mjJNT_FREE) return start + k;
+    if (std::ranges::find(slots, slot.name, &Slot::name) != slots.end()) {
+        MJ_LOG_ERROR(fn << ": " << kind << "'" << slot.name << "' is already bound");
+        return nullptr;
     }
-    return -1;
+    return &slots.emplace_back(std::move(slot));
 }
 
 SceneJointSlot *bind_scene_joint(SceneState *s, const char *joint_name)
@@ -2584,15 +2413,8 @@ SceneJointSlot *bind_scene_joint(SceneState *s, const char *joint_name)
         MJ_LOG_ERROR("bind_scene_joint: joint '" << joint_name << "' is not a scalar joint");
         return nullptr;
     }
-    for (const auto &slot : s->joints) {
-        if (slot.name == joint_name) {
-            MJ_LOG_ERROR("bind_scene_joint: joint '" << joint_name << "' is already bound");
-            return nullptr;
-        }
-    }
-    s->joints.push_back(SceneJointSlot{
-      {}, joint_name, s->model->jnt_qposadr[jid], s->model->jnt_dofadr[jid] });
-    return &s->joints.back();
+    SceneJointSlot slot{ {}, joint_name, s->model->jnt_qposadr[jid], s->model->jnt_dofadr[jid] };
+    return add_slot(s->joints, "bind_scene_joint", "joint ", std::move(slot));
 }
 
 SceneFreeBodySlot *bind_scene_free_body(SceneState *s, const char *body_name)
@@ -2611,14 +2433,8 @@ SceneFreeBodySlot *bind_scene_free_body(SceneState *s, const char *body_name)
         MJ_LOG_ERROR("bind_scene_free_body: body '" << body_name << "' owns no free joint");
         return nullptr;
     }
-    for (const auto &slot : s->free_bodies) {
-        if (slot.name == body_name) {
-            MJ_LOG_ERROR("bind_scene_free_body: body '" << body_name << "' is already bound");
-            return nullptr;
-        }
-    }
-    s->free_bodies.push_back(SceneFreeBodySlot{ {}, body_name, s->model->jnt_qposadr[jid] });
-    return &s->free_bodies.back();
+    SceneFreeBodySlot slot{ {}, body_name, s->model->jnt_qposadr[jid] };
+    return add_slot(s->free_bodies, "bind_scene_free_body", "body ", std::move(slot));
 }
 
 SceneWrenchSlot *bind_scene_wrench(SceneState *s, const char *body_name)
@@ -2632,14 +2448,9 @@ SceneWrenchSlot *bind_scene_wrench(SceneState *s, const char *body_name)
         MJ_LOG_ERROR("bind_scene_wrench: no body named '" << body_name << "'");
         return nullptr;
     }
-    for (const auto &slot : s->wrenches) {
-        if (slot.name == body_name) {
-            MJ_LOG_ERROR("bind_scene_wrench: body '" << body_name << "' is already bound");
-            return nullptr;
-        }
-    }
-    s->wrenches.push_back(SceneWrenchSlot{ {}, body_name, bid });
-    return &s->wrenches.back();
+    return add_slot(
+      s->wrenches, "bind_scene_wrench", "body ", SceneWrenchSlot{ {}, body_name, bid }
+    );
 }
 
 // The ctrl address of the actuator of that name, or of the one driving the joint of that name;
@@ -2668,18 +2479,11 @@ SceneActuatorSlot *bind_scene_actuator(SceneState *s, const char *name)
         MJ_LOG_ERROR("bind_scene_actuator: no actuator with one control for '" << name << "'");
         return nullptr;
     }
-    for (const auto &slot : s->actuators) {
-        if (slot.name == name) {
-            MJ_LOG_ERROR("bind_scene_actuator: '" << name << "' is already bound");
-            return nullptr;
-        }
-    }
-    s->actuators.push_back(SceneActuatorSlot{ {}, name, ctrl });
-    return &s->actuators.back();
+    return add_slot(s->actuators, "bind_scene_actuator", "", SceneActuatorSlot{ {}, name, ctrl });
 }
 
 // A slot whose name is gone from the rebuilt model is unbound, and skipped from then on.
-static bool rebind_scene(Env *env)
+static void rebind_scene(Env *env)
 {
     SceneState    *s     = &env->scene;
     const mjModel *model = env->model;
@@ -2709,7 +2513,6 @@ static bool rebind_scene(Env *env)
     }
     if (!unbound.empty())
         MJ_LOG_ERROR("scene slots gone from the rebuilt model, unbound:" << unbound);
-    return unbound.empty();
 }
 
 void clear_trace(Env *env)
