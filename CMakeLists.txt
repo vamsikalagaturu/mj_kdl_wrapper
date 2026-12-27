@@ -193,8 +193,10 @@ if(MJ_KDL_VIEWER_ENABLED)
         file(GLOB _sources "${MJ_KDL_MUJOCO_DIR}/studio/${_dir}/*.cc")
         list(APPEND _mj_kdl_studio_sources ${_sources})
     endforeach()
-    # Linux takes the zenity file dialog.
-    list(FILTER _mj_kdl_studio_sources EXCLUDE REGEX "(_test|_win|/file_dialog)\\.cc$")
+    # Linux takes the zenity file dialog. A plugin registers itself from a static initialiser, which
+    # the linker drops from a static library.
+    list(FILTER _mj_kdl_studio_sources EXCLUDE
+      REGEX "(_test|_win|/file_dialog|/object_launcher_plugin)\\.cc$")
     add_library(mj_kdl_mujoco_studio STATIC
       ${_mj_kdl_studio_sources}
       "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/imgui_bridge.cc"
@@ -271,6 +273,9 @@ ExternalProject_Add(orocos_kdl_ep
     -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
     -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
+    -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+    # The Eigen of the wrapper: another one's types may be laid out differently.
+    -DEigen3_DIR=${Eigen3_DIR}
     -DENABLE_TESTS=OFF
     -DENABLE_EXAMPLES=OFF
     # Same flags as the wrapper: Eigen's allocation ABI in KDL's headers must match its library.
@@ -468,7 +473,11 @@ if(BUILD_PYTHON_BINDINGS)
             -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
+            -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
             -DCMAKE_PREFIX_PATH=${_MJ_KDL_OROCOS_PREFIX}
+            -DEigen3_DIR=${Eigen3_DIR}
+            # As for orocos_kdl_ep.
+            "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
             -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
             -Dpybind11_DIR=${pybind11_DIR}
             -DPYTHON_SITE_PACKAGES_INSTALL_DIR=.

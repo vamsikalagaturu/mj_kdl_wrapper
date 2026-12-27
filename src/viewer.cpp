@@ -60,10 +60,13 @@
 
 namespace mj_kdl {
 
-mjSpec *copy_model_spec(const mjModel *model); // defined in mj_kdl_wrapper.cpp
-Status  reload_scene(Env *env);                // defined in mj_kdl_wrapper.cpp
-void    state_edited(Env *env);                // defined in mj_kdl_wrapper.cpp
-int     robot_base_body(const Robot *r);       // defined in mj_kdl_wrapper.cpp
+// Defined in mj_kdl_wrapper.cpp.
+mjSpec *copy_model_spec(const mjModel *model);
+Status  reload_scene(Env *env);
+void    state_edited(Env *env);
+void    get_colours(const mjModel *m, std::vector<float> *out);
+void    set_colours(mjModel *m, const std::vector<float> &colours);
+int     robot_joint_id(const Robot *r, std::size_t i);
 namespace studio = mujoco::studio;
 using PauseState = studio::StepControl::PauseState;
 
@@ -108,8 +111,22 @@ struct Commands
     std::vector<std::pair<int, mjtNum>>                ctrl;      // actuator, value
     std::vector<std::pair<int, mjtByte>>               eq_active; // equality, active
     std::optional<mjOption>                            opt;
+    std::optional<std::pair<mjVisual, mjStatistic>>    visual; // the Visualization section's
     std::optional<RecordRequest>                       record;
     std::optional<std::string>                         save_xml;
+
+    // What holds an id, an index or a value of the model the window showed.
+    void drop_model_edits()
+    {
+        history_index.reset();
+        save_keyframe.reset();
+        state.reset();
+        ctrl.clear();
+        eq_active.clear();
+        opt.reset();
+        visual.reset();
+        if (record && record->camera >= kRecordFixed) record->camera = kRecordCurrent;
+    }
 };
 
 struct JointStatus
@@ -140,6 +157,7 @@ struct Snapshot
     std::shared_ptr<mjSpec>         spec;  // a copy of the spec it was compiled from
     std::uint64_t                   model_gen = 0;
     DataPtr                         data;          // a full copy of the Env's mjData
+    std::vector<float>              colours;       // with data: the Env's model's
     bool                            fresh = false; // data holds a copy the window has not taken
     std::vector<mjvGeom>            overlays;
     mjOption                        opt{}; // the Env's options, which the Physics panel edits
@@ -164,6 +182,7 @@ struct ViewerImpl
     std::atomic<bool>       closed{ false }; // the window is gone
 
     // Guarded by mtx.
+    std::uint64_t            window_gen = 0; // the model commands, perturb and camera refer to
     Commands                 commands;
     Snapshot                 snapshot;
     bool                     want_overlays = true; // the window has drawn the last overlays
@@ -184,7 +203,7 @@ struct ViewerImpl
     float                                 noise_scale   = 0.0f;
     float                                 noise_rate    = 0.0f;
     bool                                  model_stale   = true;
-    std::uint64_t                         model_gen     = 0;
+    std::uint64_t                         model_gen     = 0; // published; stale until it is again
     bool                                  history_stale = true;
     bool                                  stepped       = false; // the last step() integrated
     studio::SimHistory                    history;
@@ -197,6 +216,9 @@ struct ViewerImpl
     int                                   record_camera = kRecordCurrent;
     int                                   record_stride = 1;
     int                                   record_count  = 0;
+
+    // Whether what the window sent for the model `gen` still fits the Env's; Env's thread only.
+    bool current(std::uint64_t gen) const { return gen == model_gen && !model_stale; }
 };
 
 static int key_index(int imgui_key)
@@ -308,6 +330,7 @@ static void publish(ViewerImpl *impl, Env *env)
             if (mjSpec *s = copy_model_spec(env->model)) spec = { s, mj_deleteSpec };
         }
     }
+    const bool rebuilt = model != nullptr;
     const std::lock_guard<std::mutex> lock(impl->mtx);
     Snapshot                         &snap = impl->snapshot;
     if (model) {
@@ -320,41 +343,46 @@ static void publish(ViewerImpl *impl, Env *env)
     // Copied only once the window took the last copy: at most one copy per window frame.
     if (!snap.fresh && snap.data) {
         mj_copyData(snap.data.get(), env->model, env->data);
+        get_colours(env->model, &snap.colours);
         snap.fresh = true;
     }
     snap.opt            = env->model->opt;
     snap.timeline       = impl->timeline;
     snap.speed_measured = impl->speed_measured;
     // Names, ids and limits change only with the model or the robots registered.
-    const bool refresh = model || snap.robots.size() != env->robots.size();
+    const bool refresh = rebuilt || snap.robots.size() != env->robots.size();
     snap.robots.resize(env->robots.size());
     for (std::size_t i = 0; i < env->robots.size(); ++i) {
         const Robot *r = env->robots[i];
         RobotStatus &s = snap.robots[i];
         if (refresh || s.joints.size() != r->joint_names.size()) {
-            const int        base = robot_base_body(r);
-            const char      *body = base > 0 ? mj_id2name(env->model, mjOBJ_BODY, base) : nullptr;
-            std::string_view base_name = body ? body : "";
-            s.label = !base_name.empty() ? std::string(base_name) : "Robot " + std::to_string(i);
+            const mjModel *m = env->model;
             s.joints.resize(r->joint_names.size());
             for (std::size_t j = 0; j < s.joints.size(); ++j) {
                 JointStatus &js = s.joints[j];
                 js.name         = r->joint_names[j];
-                js.id           = mj_name2id(env->model, mjOBJ_JOINT, js.name.c_str());
+                js.id           = robot_joint_id(r, j);
                 if (j < r->joint_limits.size()) std::tie(js.lo, js.hi) = r->joint_limits[j];
             }
-            s.tip_body = !s.joints.empty() && s.joints.back().id >= 0
-                           ? env->model->jnt_bodyid[s.joints.back().id]
-                           : -1;
+            // The base is the body the first joint moves against.
+            const auto  moved = [&](const JointStatus &js) { return m->jnt_bodyid[js.id]; };
+            const char *base  = nullptr;
+            if (!s.joints.empty() && s.joints.front().id >= 0)
+                base = mj_id2name(m, mjOBJ_BODY, m->body_parentid[moved(s.joints.front())]);
+            std::string_view base_name = base ? base : "";
+            if (base_name == "world") base_name = "";
+            s.label = !base_name.empty() ? std::string(base_name) : "Robot " + std::to_string(i);
+            s.tip_body =
+              !s.joints.empty() && s.joints.back().id >= 0 ? moved(s.joints.back()) : -1;
             // The prefix init_robot_from_mjcf() was given is not kept (it resolves full names);
-            // it is what the base body and joint names share, up to their last '_'.
+            // it is what the base body and joint names share, up to their last '_' or '/'.
             for (const JointStatus &js : s.joints) {
                 std::size_t n = 0;
                 while (n < base_name.size() && n < js.name.size() && base_name[n] == js.name[n])
                     ++n;
                 base_name = base_name.substr(0, n);
             }
-            const std::size_t cut = base_name.rfind('_');
+            const std::size_t cut = base_name.find_last_of("_/");
             s.prefix =
               cut == std::string_view::npos ? "" : std::string(base_name.substr(0, cut + 1));
         }
@@ -375,10 +403,12 @@ static void publish(ViewerImpl *impl, Env *env)
 static bool on_poll(ViewerImpl *impl, Env *env, bool *run)
 {
     if (impl->closed) return false;
-    Commands cmd;
-    bool     paused = false;
+    Commands      cmd;
+    std::uint64_t window_gen = 0;
+    bool          paused     = false;
     {
         const std::lock_guard<std::mutex> lock(impl->mtx);
+        window_gen          = impl->window_gen;
         cmd                 = std::move(impl->commands);
         impl->commands      = Commands{};
         paused              = impl->paused;
@@ -397,6 +427,7 @@ static bool on_poll(ViewerImpl *impl, Env *env, bool *run)
     if (cmd.reload) {
         if (Status s = reload_scene(env); !s) MJ_LOG_ERROR("reload failed: " << s.error);
     }
+    if (!impl->current(window_gen)) cmd.drop_model_edits();
     mjModel *m = env->model;
     mjData  *d = env->data;
     if (cmd.reset) {
@@ -411,13 +442,14 @@ static bool on_poll(ViewerImpl *impl, Env *env, bool *run)
         impl->speed_measured = -1.0;
     }
     if (cmd.history_index) {
+        // The forces are today's, not the frame's: a drag it was recorded in would never end.
+        const std::vector<mjtNum> xfrc(d->xfrc_applied, d->xfrc_applied + 6 * m->nbody);
         studio::LoadHistoryFrame(impl->history, m, d, *cmd.history_index);
+        std::ranges::copy(xfrc, d->xfrc_applied);
         impl->timeline.SetHistoryIndex(impl->history.GetIndex());
     }
-    if (cmd.save_keyframe && *cmd.save_keyframe >= 0 && *cmd.save_keyframe < m->nkey) {
+    if (cmd.save_keyframe && *cmd.save_keyframe >= 0 && *cmd.save_keyframe < m->nkey)
         mj_setKeyframe(m, d, *cmd.save_keyframe);
-        impl->model_stale = true; // the window's copy holds the keyframes too
-    }
     if (cmd.state) mj_setState(m, d, cmd.state->second.data(), cmd.state->first);
     if (cmd.noise) {
         impl->noise_scale = (*cmd.noise)[0];
@@ -429,9 +461,15 @@ static bool on_poll(ViewerImpl *impl, Env *env, bool *run)
     if (cmd.opt) {
         // Control modes own disableactuator; the panel edits everything else.
         const int modes        = m->opt.disableactuator;
+        const int integrator   = m->opt.integrator;
         m->opt                 = *cmd.opt;
         m->opt.disableactuator = modes;
+        if (m->opt.integrator == mjINT_RK4) {
+            MJ_LOG_WARN("step() cannot run RK4; the integrator stays as it was");
+            m->opt.integrator = integrator;
+        }
     }
+    if (cmd.visual) std::tie(m->vis, m->stat) = *cmd.visual;
     for (const auto &[eq, active] : cmd.eq_active)
         if (eq >= 0 && eq < m->neq) d->eq_active[eq] = active;
     for (const auto &[a, value] : cmd.ctrl)
@@ -456,6 +494,7 @@ static void on_step(ViewerImpl *impl, Env *env, bool integrate)
         const std::lock_guard<std::mutex> lock(impl->mtx);
         pert = impl->perturb;
         cam  = impl->camera;
+        if (!impl->current(impl->window_gen)) mjv_defaultPerturb(&pert);
     }
     const mjModel *m = env->model;
     mjData        *d = env->data;
@@ -530,10 +569,10 @@ struct WindowState
     std::uint64_t                       model_gen = 0;
     DataPtr                             data;
     std::unique_ptr<studio::ModelScene> scene;
+    std::vector<float>                  colours; // the Env's, taken with data
     std::vector<mjvGeom>                overlays;
     std::vector<mjvGeom>                scene_geoms; // the extra geoms render() last drew
     mjvScene                            plugin_scene{};
-    mjOption                            env_opt{};
 
     mjvCamera cam{};
     int       camera_idx = studio::kTumbleCameraIdx;
@@ -673,34 +712,57 @@ static void frame_scene(
     cam->distance         = radius / mju_sin(std::atan(tan_fit));
 }
 
+// Carry the camera choices to a rebuilt model by name; what is gone falls back to the free camera.
+static void carry_cameras(WindowState *ws, const mjModel *old_m, const mjModel *m)
+{
+    const auto moved = [old_m, m](mjtObj type, int id) {
+        const char *name = mj_id2name(old_m, type, id);
+        return name ? mj_name2id(m, type, name) : -1;
+    };
+    if (ws->cam.trackbodyid >= 0) ws->cam.trackbodyid = moved(mjOBJ_BODY, ws->cam.trackbodyid);
+    if (ws->cam.type == mjCAMERA_FIXED) {
+        const int id   = moved(mjOBJ_CAMERA, ws->cam.fixedcamid);
+        ws->camera_idx = studio::SetCamera(m, &ws->cam, id >= 0 ? id : studio::kTumbleCameraIdx);
+    } else if (ws->cam.type == mjCAMERA_TRACKING && ws->cam.trackbodyid < 0) {
+        ws->camera_idx = studio::SetCamera(m, &ws->cam, studio::kTumbleCameraIdx);
+    }
+    if (ws->record_camera >= kRecordFixed) {
+        const int id      = moved(mjOBJ_CAMERA, ws->record_camera - kRecordFixed);
+        ws->record_camera = id >= 0 ? kRecordFixed + id : kRecordCurrent;
+    }
+    for (CameraView &view : ws->camera_views)
+        view.pip.camera = std::max(0, moved(mjOBJ_CAMERA, view.pip.camera));
+}
+
 static void take_snapshot(ViewerImpl *impl, WindowState *ws, mujoco::Renderer *renderer)
 {
     std::shared_ptr<mjModel> model;
+    std::optional<mjvCamera> camera;
+    mjOption                 opt;
     bool                     got_data = false;
     {
         const std::lock_guard<std::mutex> lock(impl->mtx);
         Snapshot                         &snap = impl->snapshot;
+        got_data                               = snap.fresh; // always so with a new model
+        if (got_data) std::swap(ws->colours, snap.colours);
         if (snap.model_gen != ws->model_gen) {
             model         = snap.model;
             ws->spec      = snap.spec;
             ws->element   = nullptr; // it pointed into the old spec
             ws->model_gen = snap.model_gen;
             // The old data belongs to the old model: it never goes back to the Env.
-            ws->data = snap.fresh ? std::move(snap.data) : DataPtr(mj_makeData(model.get()));
-            got_data = snap.fresh;
-            if (snap.fresh) snap.data = DataPtr(mj_makeData(model.get()));
+            ws->data  = std::exchange(snap.data, DataPtr(mj_makeData(model.get())));
             snap.fresh = false;
         } else if (snap.fresh) {
             std::swap(ws->data, snap.data);
             snap.fresh = false;
-            got_data   = true;
         }
         if (!impl->want_overlays) {
             ws->overlays        = std::move(snap.overlays);
             impl->want_overlays = true;
         }
-        ws->env_opt                = snap.opt;
-        ws->robots                 = snap.robots;
+        opt                        = snap.opt;
+        ws->robots                = snap.robots;
         ws->recording              = snap.recording;
         ws->record_status          = snap.record_status;
         ws->speed_measured         = snap.speed_measured;
@@ -708,18 +770,15 @@ static void take_snapshot(ViewerImpl *impl, WindowState *ws, mujoco::Renderer *r
         ws->timeline.sim_head_time = snap.timeline.sim_head_time;
         ws->timeline.SetHistorySize(snap.timeline.history_size);
         if (!ws->timeline.scrubber_active) ws->timeline.SetHistoryIndex(ws->env_history_index);
-        if (impl->camera_request) {
-            ws->cam = *impl->camera_request;
-            ws->camera_idx =
-              ws->cam.type == mjCAMERA_FIXED ? ws->cam.fixedcamid : studio::kTumbleCameraIdx;
-            impl->camera_request.reset();
-        }
+        // A camera of a model rebuilt since waits until that model is published.
+        if (impl->camera_request && impl->camera_request->fixedcamid < snap.model->ncam)
+            camera = std::exchange(impl->camera_request, std::nullopt);
     }
     if (model) {
         const bool first = !ws->model;
+        if (!first) carry_cameras(ws, ws->model.get(), model.get());
         ws->scene.reset();
         ws->model = std::move(model);
-        if (!got_data) mj_forward(ws->model.get(), ws->data.get());
         ws->scene = std::make_unique<studio::ModelScene>(
           renderer->GetContext(), renderer->GetScene("scene"), ws->model.get(), studio::DrawTextAt
         );
@@ -730,7 +789,17 @@ static void take_snapshot(ViewerImpl *impl, WindowState *ws, mujoco::Renderer *r
         if (first && ws->cam.type == mjCAMERA_FREE && ws->cam.distance <= 0.0)
             ws->frame_pending = ws->framing_frames;
     }
-    if (got_data) ws->profiler.Update(ws->model.get(), ws->data.get());
+    if (camera) {
+        ws->cam = *camera;
+        ws->camera_idx =
+          ws->cam.type == mjCAMERA_FIXED ? ws->cam.fixedcamid : studio::kTumbleCameraIdx;
+    }
+    if (got_data) {
+        // With the data, so an edit still on its way to the Env is not taken back.
+        ws->model->opt = opt;
+        set_colours(ws->model.get(), ws->colours);
+        ws->profiler.Update(ws->model.get(), ws->data.get());
+    }
 }
 
 static void select_element(WindowState *ws, mjtObj type, int id)
@@ -1231,7 +1300,11 @@ static void simulation_gui(WindowState *ws, Commands *cmd)
     ctx.reset             = [ws, cmd] { request_reset(ws, cmd); };
     ctx.reload            = [cmd] { cmd->reload = true; };
     ctx.align             = [ws] { align_camera(ws); };
-    ctx.save_keyframe     = [ws, cmd] { cmd->save_keyframe = ws->key_idx; };
+    ctx.save_keyframe     = [ws, cmd] {
+        if (ws->key_idx < 0 || ws->key_idx >= ws->model->nkey) return;
+        cmd->save_keyframe = ws->key_idx;
+        mj_setKeyframe(ws->model.get(), ws->data.get(), ws->key_idx); // the window's copy too
+    };
     studio::SimulationGui(ctx);
     // The real-time factor the Env's thread measures; Studio's section has no slot for it.
     if (ws->speed_measured >= 0.0)
@@ -2500,7 +2573,6 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
             simulation_gui(ws, cmd);
             section("RobotsGui", "Robots", [&] { robots_gui(ws); });
             section("PhysicsGui", "Physics", [&] {
-                m->opt               = ws->env_opt;
                 const mjOption shown = m->opt;
                 studio::PhysicsGui(m, nullptr, min_width);
                 if (std::memcmp(&shown, &m->opt, sizeof(mjOption)) != 0) cmd->opt = m->opt;
@@ -2510,7 +2582,12 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
                 studio::GroupsGui(m, &ws->opt, min_width);
             });
             section("VisualizationGui", "Visualization", [&] {
+                const mjVisual    vis  = m->vis;
+                const mjStatistic stat = m->stat;
                 studio::VisualizationGui(m, &ws->opt, &ws->cam, min_width);
+                if (std::memcmp(&vis, &m->vis, sizeof(vis)) != 0
+                    || std::memcmp(&stat, &m->stat, sizeof(stat)) != 0)
+                    cmd->visual = { m->vis, m->stat };
             });
             section("FramesGui", "Frames", [&] { frames_gui(ws); });
             section("PerturbGui", "Perturb", [&] { perturb_gui(ws); });
@@ -2641,8 +2718,8 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
           "Pause", studio::OverlayPos::kTop, workspace_rect, "PAUSE", ImVec4(0, 0, 0, 0), 3.0f
         );
 
-    // The speed is measured on the Env's thread, which does the stepping.
-    if (!ws->paused()) {
+    // The speed is measured on the Env's thread, which does the stepping; -1 until it is.
+    if (!ws->paused() && ws->speed_measured >= 0.0) {
         const float desired  = ws->step_control.GetSpeed();
         const float measured = static_cast<float>(ws->speed_measured);
         if (desired != 100.0f || std::abs(measured - desired) > 0.1f * desired) {
@@ -2811,11 +2888,9 @@ static void add_manipulability(const WindowState *ws, std::vector<mjvGeom> *geom
 
 static void render(WindowState *ws, const Gfx &gfx)
 {
-    const float   scale    = gfx.window->GetScale();
-    const mjrRect viewport = { 0,
-                               0,
-                               static_cast<int>(gfx.window->GetWidth() * scale),
-                               static_cast<int>(gfx.window->GetHeight() * scale) };
+    const mjrRect viewport = {
+        0, 0, gfx.window->GetDrawableWidth(), gfx.window->GetDrawableHeight()
+    };
     if (ws->scene) {
         ws->plugin_scene.ngeom = 0;
         studio::ForEachPlugin<studio::ScenePlugin>([&](studio::ScenePlugin *plugin) {
@@ -2861,8 +2936,8 @@ static void render(WindowState *ws, const Gfx &gfx)
     gfx.window->Present(headless ? gfx.renderer->GetPixels(target) : std::span<const std::byte>{});
 }
 
-/* Studio's Window calls mju_error, which ends the process, when SDL cannot start or open a
- * window. Make the same two calls first, so a missing display is an error open_viewer() returns. */
+/* Studio's Window calls mju_error, and Filament raises an X error, when the display cannot do what
+ * they ask: both end the process. Ask for the same first, so open_viewer() returns an error. */
 static std::string window_error(studio::GraphicsMode mode)
 {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
@@ -2874,32 +2949,53 @@ static std::string window_error(studio::GraphicsMode mode)
         SDL_Quit();
         return "no X11 or Wayland display (SDL video driver '" + std::string(driver) + "')";
     }
-    Uint32 flags = SDL_WINDOW_HIDDEN;
-    if (studio::IsOpenGl(mode) && !studio::IsHeadless(mode)) flags |= SDL_WINDOW_OPENGL;
-    SDL_Window *probe = SDL_CreateWindow("probe", 0, 0, 1, 1, flags);
-    if (!probe) {
-        std::string error = std::string("the window could not be created: ") + SDL_GetError();
-        SDL_Quit();
-        return error;
+    const bool direct = !studio::IsHeadless(mode);
+    // On X11 SDL makes its contexts through GLX, as Filament does; on Wayland it does not.
+    const bool glx = driver == "x11";
+    if (direct) { // as Studio's Window
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 16);
     }
-    SDL_DestroyWindow(probe);
-    return {};
+    if (glx) { // as Filament
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
+    }
+    std::string  error;
+    const Uint32 flags = SDL_WINDOW_HIDDEN | (direct || glx ? SDL_WINDOW_OPENGL : 0);
+    SDL_Window  *probe = SDL_CreateWindow("probe", 0, 0, 1, 1, flags);
+    if (!probe) error = std::string("the window could not be created: ") + SDL_GetError();
+    if (probe && glx) {
+        if (SDL_GLContext context = SDL_GL_CreateContext(probe))
+            SDL_GL_DeleteContext(context);
+        else
+            error = std::string("no OpenGL 4.6, which MuJoCo's renderer needs: ") + SDL_GetError();
+    }
+    if (probe) SDL_DestroyWindow(probe);
+    SDL_GL_ResetAttributes();
+    if (!error.empty()) SDL_Quit();
+    return error;
 }
 
 static void window_main(ViewerImpl *impl)
 {
     // Wayland takes no direct OpenGL window: Studio renders offscreen there and blits the frame.
-    const char                *session = std::getenv("XDG_SESSION_TYPE");
-    const studio::GraphicsMode mode =
+    const char          *session = std::getenv("XDG_SESSION_TYPE");
+    studio::GraphicsMode mode =
       (session && std::string_view(session) == "wayland") || std::getenv("WAYLAND_DISPLAY")
         ? studio::GraphicsMode::FilamentOpenGlHeadless
         : studio::GraphicsMode::FilamentOpenGl;
-    if (std::string error = window_error(mode); !error.empty()) {
+    std::string error = window_error(mode);
+    // A driver without the 16x multisampled window Studio asks for can still blit.
+    if (!error.empty() && mode == studio::GraphicsMode::FilamentOpenGl) {
+        mode  = studio::GraphicsMode::FilamentOpenGlHeadless;
+        error = window_error(mode);
+    }
+    if (!error.empty()) {
         {
             const std::lock_guard<std::mutex> lock(impl->mtx);
             impl->start_error = std::move(error);
+            impl->closed      = true;
         }
-        impl->closed = true;
         impl->started_cv.notify_all();
         return;
     }
@@ -3011,6 +3107,8 @@ static void window_main(ViewerImpl *impl)
 
         const std::lock_guard<std::mutex> lock(impl->mtx);
         Commands                         &out = impl->commands;
+        if (impl->window_gen != ws.model_gen) out.drop_model_edits();
+        impl->window_gen = ws.model_gen;
         if (cmd.realtime_factor) out.realtime_factor = cmd.realtime_factor;
         if (cmd.reset) {
             out.reset    = true;
@@ -3026,6 +3124,7 @@ static void window_main(ViewerImpl *impl)
         out.ctrl.insert(out.ctrl.end(), cmd.ctrl.begin(), cmd.ctrl.end());
         out.eq_active.insert(out.eq_active.end(), cmd.eq_active.begin(), cmd.eq_active.end());
         if (cmd.opt) out.opt = cmd.opt;
+        if (cmd.visual) out.visual = cmd.visual;
         if (cmd.record) out.record = cmd.record;
         if (cmd.save_xml) out.save_xml = cmd.save_xml;
         impl->paused  = ws.paused();
@@ -3049,12 +3148,17 @@ static void window_main(ViewerImpl *impl)
 
 Viewer::~Viewer() { cleanup(this); }
 
+// ImGui's current context and Studio's console are one per process.
+static std::atomic<bool> g_window_open{ false };
+
 Status open_viewer(Viewer *v, Env *env, const char *title)
 {
     if (!v || !env || !env->model) MJ_FAIL("open_viewer: null viewer or empty env");
     if (v->_impl) MJ_FAIL("open_viewer: the viewer is already open");
     if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"))
         MJ_FAIL("open_viewer: no display (neither DISPLAY nor WAYLAND_DISPLAY is set)");
+    if (g_window_open.exchange(true))
+        MJ_FAIL("open_viewer: another viewer is open; a process shows one window at a time");
 
     auto *impl         = new ViewerImpl();
     impl->owner        = v;
@@ -3097,6 +3201,7 @@ Status open_viewer(Viewer *v, Env *env, const char *title)
     impl->thread = std::thread([impl] {
         window_main(impl);
         SDL_TLSCleanup(); // SDL frees its per-thread data only on threads it made
+        g_window_open = false;
     });
     std::string error;
     {

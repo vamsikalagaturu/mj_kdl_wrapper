@@ -69,8 +69,10 @@ struct Viewer
  * @ingroup grp_viewer
  * Open a Studio window (Filament rendering, Dear ImGui panels) on env. From then on step()
  * honours its pause, reset, perturbation, edited controls and physics options, and records
- * when asked to. Linux (X11, or Wayland through an offscreen context) only.
- * @return an error when there is no display, env is empty, or v is already open.
+ * when asked to. Linux (X11, or Wayland through an offscreen context) with OpenGL 4.6 only; a
+ * process shows one window at a time.
+ * @return an error when there is no display or no OpenGL 4.6 on X11, env is empty, or a viewer
+ *         is already open.
  */
 Status open_viewer(Viewer *v, Env *env, const char *title = "MuJoCo");
 
@@ -97,7 +99,7 @@ bool is_running(const Viewer *v);
 /**
  * @ingroup grp_viewer
  * Whether a key is currently held down in the viewer's window, from any thread.
- * Keys the UI consumes for itself (',' and '.' for the speed control) are reported like any
+ * Keys the UI consumes for itself ('-' and '=' for the speed control) are reported like any
  * other; keys typed into a text field are not.
  * @param[in] v          Viewer, or nullptr.
  * @param[in] imgui_key  An ImGuiKey code from <imgui.h>, e.g. ImGuiKey_UpArrow.

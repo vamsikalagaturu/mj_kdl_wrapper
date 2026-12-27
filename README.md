@@ -51,8 +51,8 @@ vcs import < mj_kdl_wrapper.repos            # the KDL fork and MuJoCo's source,
 ```
 
 The Vulkan packages run the recorder, with or without a GPU or a display; the last two lines are
-headers for the viewer's window. Without those CMake leaves the viewer out, and `pip install .`
-fails.
+headers for the viewer's window, which needs OpenGL 4.6 to run. Without those headers CMake
+leaves the viewer out, and `pip install .` fails.
 
 `main` only advances at releases, so a plain clone is the latest release; `--branch vX.Y.Z`
 pins an older one. `vcstool` is also on PyPI; ROS apt sources name it `python3-vcstool`.

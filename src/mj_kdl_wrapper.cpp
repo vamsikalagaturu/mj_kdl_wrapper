@@ -121,7 +121,7 @@ static void record_kinematics(Env *env)
     in.computed = true;
 }
 
-static void ensure_kinematics(Env *env)
+void ensure_kinematics(Env *env) // declared in render.cpp too
 {
     if (kinematics_current(env)) return;
     mj_forward(env->model, env->data);
@@ -1001,15 +1001,10 @@ Status save_model_xml(const mjModel *model, const char *path)
     return {};
 }
 
-// The body the robot's first joint moves against, -1 if unknown. Declared in viewer.cpp.
-int robot_base_body(const Robot *r)
+// joint_names[i]'s id: a robot from a chain keeps its prefix apart. Declared in viewer.cpp.
+int robot_joint_id(const Robot *r, std::size_t i)
 {
-    if (!r || !r->model || r->_impl->kdl_to_mj_qpos.empty()) return -1;
-    const mjModel *m   = r->model;
-    const int      adr = r->_impl->kdl_to_mj_qpos.front();
-    for (int j = 0; j < m->njnt; ++j)
-        if (m->jnt_qposadr[j] == adr) return m->body_parentid[m->jnt_bodyid[j]];
-    return -1;
+    return mj_name2id(r->model, mjOBJ_JOINT, (r->_impl->mj_prefix + r->joint_names[i]).c_str());
 }
 
 // Declared in viewer.cpp, not in a header: not public API.
@@ -1044,7 +1039,10 @@ static Status adopt_pair(Env *env, mjModel **m, mjData **d, bool *adopted)
         spec = g_model_specs.extract(*m);
     }
     auto [am, ad] = env->adopt(*m, *d);
-    if (!am || !ad) MJ_FAIL("Env::adopt returned no model or data");
+    if (!am || !ad) {
+        destroy_scene(*m, *d);
+        MJ_FAIL("Env::adopt returned no model or data");
+    }
     if (spec) {
         spec.key() = am;
         const std::lock_guard<std::mutex> lock(g_model_specs_mtx);
@@ -2360,6 +2358,37 @@ ResetInfo reset(Env *env, const ResetOptions *options)
     env->_impl->computed = false;
     read_measurements(env);
     return info;
+}
+
+template<typename Fn> static void for_each_colour(const mjModel *m, Fn fn)
+{
+    fn(m->geom_rgba, 4 * m->ngeom);
+    fn(m->site_rgba, 4 * m->nsite);
+    fn(m->mat_rgba, 4 * m->nmat);
+    fn(m->tendon_rgba, 4 * m->ntendon);
+    fn(m->flex_rgba, 4 * m->nflex);
+    fn(m->skin_rgba, 4 * m->nskin);
+    fn(m->light_diffuse, 3 * m->nlight);
+    fn(m->light_intensity, m->nlight);
+}
+
+// The colours a program may edit in the live model, for the copies the viewer and the recorder
+// draw from; both declare these two themselves.
+void get_colours(const mjModel *m, std::vector<float> *out)
+{
+    out->clear();
+    for_each_colour(m, [out](const float *rgba, auto n) {
+        out->insert(out->end(), rgba, rgba + n);
+    });
+}
+
+void set_colours(mjModel *m, const std::vector<float> &colours)
+{
+    const float *from = colours.data();
+    for_each_colour(m, [&from](float *rgba, auto n) {
+        std::copy_n(from, n, rgba);
+        from += n;
+    });
 }
 
 // Also called by the viewer, which declares it itself.

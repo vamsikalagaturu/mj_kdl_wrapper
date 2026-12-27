@@ -38,14 +38,13 @@ endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/mj_kdl_wrapperTargets.cmake")
 
-# find_package(mj_kdl_wrapper COMPONENTS render viewer) asks for the optional libraries.
-set(mj_kdl_wrapper_render_FOUND FALSE)
-set(mj_kdl_wrapper_viewer_FOUND FALSE)
-if(TARGET mj_kdl_wrapper::render)
-  set(mj_kdl_wrapper_render_FOUND TRUE)
-endif()
-if(TARGET mj_kdl_wrapper::viewer)
-  set(mj_kdl_wrapper_viewer_FOUND TRUE)
-endif()
+# find_package(mj_kdl_wrapper COMPONENTS render viewer camera_ros) asks for the optional libraries.
+foreach(_component render viewer camera_ros)
+  if(TARGET mj_kdl_wrapper::${_component})
+    set(mj_kdl_wrapper_${_component}_FOUND TRUE)
+  else()
+    set(mj_kdl_wrapper_${_component}_FOUND FALSE)
+  endif()
+endforeach()
 
 check_required_components(mj_kdl_wrapper)

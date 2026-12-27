@@ -32,6 +32,17 @@ extern char **environ;
 
 namespace mj_kdl {
 
+// Defined in mj_kdl_wrapper.cpp.
+void ensure_kinematics(Env *env);
+void get_colours(const mjModel *m, std::vector<float> *out);
+void set_colours(mjModel *m, const std::vector<float> &colours);
+
+struct DataDeleter
+{
+    void operator()(mjData *d) const { mj_deleteData(d); }
+};
+using DataPtr = std::unique_ptr<mjData, DataDeleter>;
+
 // An ffmpeg process taking raw top-down RGB24 on stdin and writing H.264 MP4.
 struct FfmpegSink
 {
@@ -123,7 +134,7 @@ static void sink_close(FfmpegSink *sink)
     std::fclose(sink->pipe);
     sink->pipe  = nullptr;
     int wstatus = 0;
-    waitpid(sink->pid, &wstatus, 0);
+    while (waitpid(sink->pid, &wstatus, 0) < 0 && errno == EINTR) {}
     sink->pid        = -1;
     const int status = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1;
     if (status == 0 && sink->frames > 0) {
@@ -139,23 +150,25 @@ using RgbDone = std::function<void(const std::uint8_t *rgb)>;
 struct RecorderJob
 {
     enum class Kind { Record, Rgb, Callback } kind = Kind::Record;
-    std::uint8_t                  *out             = nullptr; // Rgb: the caller's buffer
-    RgbDone                        done;                      // Callback
-    std::shared_ptr<const mjModel> model;                     // the recorder's copy
-    std::uint64_t                  model_gen = 0;
-    std::vector<mjtNum>            state; // mjSTATE_INTEGRATION
-    mjvCamera                      cam{};
-    mjvOption                      opt{};
-    std::vector<mjvGeom>           overlays;
-    std::uint64_t                  seq = 0;
+    std::uint8_t            *out                   = nullptr; // Rgb: the caller's buffer
+    RgbDone                  done;                            // Callback
+    std::shared_ptr<mjModel> model;                           // the recorder's copy
+    std::uint64_t            model_gen = 0;
+    DataPtr                  data; // sized for model
+    std::vector<float>       colours;
+    mjVisual                 vis{};
+    mjStatistic              stat{};
+    mjvCamera                cam{};
+    mjvOption                opt{};
+    std::vector<mjvGeom>     overlays;
+    std::uint64_t            seq = 0;
 };
 
-// The retained Filament objects for one model, and the data the render thread poses them from.
+// The retained Filament objects for one model.
 struct ModelView
 {
-    std::shared_ptr<const mjModel>            model;
-    std::uint64_t                             gen  = 0;
-    mjData                                   *data = nullptr;
+    std::shared_ptr<mjModel>                  model;
+    std::uint64_t                             gen = 0;
     std::unique_ptr<mujoco::ModelResources>   resources;
     std::unique_ptr<mujoco::ModelLights>      lights;
     std::unique_ptr<mujoco::ModelRenderables> renderables;
@@ -175,10 +188,10 @@ struct VideoRecorderImpl
     ModelView                            view;
 
     // Caller's thread only.
-    Env                           *env = nullptr; // the Env whose hooks keep model current
-    std::shared_ptr<const mjModel> model;
-    std::uint64_t                  model_gen   = 0;
-    bool                           model_stale = true;
+    Env                     *env = nullptr; // the Env whose hooks keep model current
+    std::shared_ptr<mjModel> model;
+    std::uint64_t            model_gen   = 0;
+    bool                     model_stale = true;
 
     std::thread             thread;
     std::mutex              mtx;
@@ -200,20 +213,27 @@ static void release_view(ModelView *view)
     view->renderables.reset();
     view->lights.reset();
     view->resources.reset();
-    if (view->data) mj_deleteData(view->data);
-    view->data  = nullptr;
     view->model = nullptr;
 }
 
-static bool make_view(VideoRecorderImpl *impl, const RecorderJob &job)
+// Studio's ModelScene, which only the viewer builds, reads the same custom numeric.
+static void set_clear_color(mjrfContext *ctx, const mjModel *m)
+{
+    float     color[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const int id       = mj_name2id(m, mjOBJ_NUMERIC, "filament.clear_color");
+    if (id >= 0 && m->numeric_size[id] == 4)
+        std::copy_n(m->numeric_data + m->numeric_adr[id], 4, color);
+    mjrf_setClearColor(ctx, color);
+}
+
+static void make_view(VideoRecorderImpl *impl, const RecorderJob &job)
 {
     ModelView &view = impl->view;
     release_view(&view);
     const mjModel *m     = job.model.get();
     mjrfContext   *ctx   = impl->renderer->GetContext();
     mjrfScene     *scene = impl->renderer->GetScene(impl->scene);
-    view.data            = mj_makeData(m);
-    if (!view.data) return false;
+    set_clear_color(ctx, m);
     view.model       = job.model;
     view.gen         = job.model_gen;
     view.resources   = std::make_unique<mujoco::ModelResources>(m, ctx);
@@ -221,21 +241,20 @@ static bool make_view(VideoRecorderImpl *impl, const RecorderJob &job)
     view.renderables = std::make_unique<mujoco::ModelRenderables>(scene, view.resources.get());
     view.decorations = std::make_unique<mujoco::ModelDecorations>(ctx, scene, m);
     mjrf_configureSceneFromModel(scene, m);
-    return true;
 }
 
 static bool render_job(VideoRecorderImpl *impl, const RecorderJob &job)
 {
-    if (!impl->view.model || impl->view.gen != job.model_gen) {
-        if (!make_view(impl, job)) return false;
-    }
+    set_colours(job.model.get(), job.colours);
+    job.model->vis  = job.vis;
+    job.model->stat = job.stat;
+    if (!impl->view.model || impl->view.gen != job.model_gen) make_view(impl, job);
     const mjModel *m = impl->view.model.get();
-    mjData        *d = impl->view.data;
-    mj_setState(m, d, job.state.data(), mjSTATE_INTEGRATION);
-    mj_forward(m, d);
+    mjData        *d = job.data.get();
 
     mjvCamera     cam      = job.cam;
     const mjrRect viewport = { 0, 0, impl->width, impl->height };
+    impl->view.lights->SetOptions(job.opt);
     impl->view.lights->Update(d);
     impl->view.renderables->SetOptions(job.opt);
     impl->view.renderables->Update(d);
@@ -379,9 +398,7 @@ static bool submit(VideoRecorder *vr, Env *env, RecorderJob job)
             MJ_LOG_ERROR("recorder: copying the model failed");
             return false;
         }
-        impl->model       = std::shared_ptr<const mjModel>(copy, [](const mjModel *m) {
-            mj_deleteModel(const_cast<mjModel *>(m));
-        });
+        impl->model       = std::shared_ptr<mjModel>(copy, mj_deleteModel);
         impl->model_stale = false;
         ++impl->model_gen;
     }
@@ -390,8 +407,18 @@ static bool submit(VideoRecorder *vr, Env *env, RecorderJob job)
     slot.kind         = job.kind;
     slot.out          = job.out;
     slot.done         = std::move(job.done);
-    slot.state.resize(mj_stateSize(env->model, mjSTATE_INTEGRATION));
-    mj_getState(env->model, env->data, slot.state.data(), mjSTATE_INTEGRATION);
+    // Frames are computed here: MuJoCo's global callbacks (Python's too) belong to this thread.
+    ensure_kinematics(env);
+    if (!slot.data || slot.model_gen != impl->model_gen)
+        slot.data.reset(mj_makeData(env->model));
+    if (!slot.data) {
+        MJ_LOG_ERROR("recorder: out of memory for the frame's data");
+        return false;
+    }
+    mj_copyData(slot.data.get(), env->model, env->data);
+    get_colours(env->model, &slot.colours);
+    slot.vis       = env->model->vis;
+    slot.stat      = env->model->stat;
     slot.cam       = vr->cam;
     slot.opt       = vr->opt;
     slot.overlays  = overlay_geoms(env);

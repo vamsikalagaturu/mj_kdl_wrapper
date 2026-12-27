@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -213,6 +214,42 @@ TEST_F(RenderTest, OverlaysAreDrawnIntoTheFrame)
     EXPECT_TRUE(mj_kdl::overlay_geoms(&env_).empty());
     EXPECT_GT(changed_bytes(plain, traced), kSameSceneFrac * plain.size())
       << "the arrow is in the frame";
+}
+
+TEST_F(RenderTest, AColourEditedInTheLiveModelReachesTheFrame)
+{
+    mj_kdl::VideoRecorder vr;
+    ASSERT_TRUE(mj_kdl::init_offscreen(&vr, env_.model, 64, 48));
+    std::vector<std::uint8_t> before(64 * 48 * 3), after(64 * 48 * 3);
+    ASSERT_TRUE(mj_kdl::render_rgb(&vr, &env_, before.data()));
+    mjModel *m = env_.model;
+    for (int i = 0; i < m->nmat; ++i) {
+        m->mat_rgba[4 * i]     = 1.0f;
+        m->mat_rgba[4 * i + 1] = 0.0f;
+        m->mat_rgba[4 * i + 2] = 0.0f;
+    }
+    ASSERT_TRUE(mj_kdl::render_rgb(&vr, &env_, after.data()));
+    mj_kdl::cleanup(&vr);
+    EXPECT_GT(changed_bytes(before, after), kSameSceneFrac * before.size());
+}
+
+static std::set<std::thread::id> g_passive_threads;
+
+TEST_F(RenderTest, MuJoCosCallbacksRunOnlyOnTheCallersThread)
+{
+    mj_kdl::VideoRecorder vr;
+    ASSERT_TRUE(mj_kdl::init_offscreen(&vr, env_.model, 64, 48));
+    g_passive_threads.clear();
+    mjcb_passive = [](const mjModel *, mjData *) {
+        g_passive_threads.insert(std::this_thread::get_id());
+    };
+    std::vector<std::uint8_t> rgb(64 * 48 * 3);
+    env_.data->qpos[0] += 0.5; // the frame needs a forward pass
+    const bool rendered = mj_kdl::render_rgb(&vr, &env_, rgb.data());
+    mjcb_passive        = nullptr;
+    mj_kdl::cleanup(&vr);
+    ASSERT_TRUE(rendered);
+    EXPECT_EQ(g_passive_threads, std::set{ std::this_thread::get_id() });
 }
 
 TEST_F(RenderTest, ARecorderOutlivesItsEnv)

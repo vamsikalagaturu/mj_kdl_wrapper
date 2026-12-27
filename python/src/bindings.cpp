@@ -330,12 +330,9 @@ template<typename T, typename Values> py::array_t<T> read_only_array(const Value
     return out;
 }
 
-// The KDL types are registered by PyKDL, so a cast needs it imported once.
-void import_pykdl()
-{
-    static const bool imported = (py::module_::import("PyKDL"), true);
-    (void)imported;
-}
+// The KDL types are registered by PyKDL, so a cast needs it imported. Not cached in a static: the
+// import may release the GIL, and a second thread would then wait on the static while holding it.
+void import_pykdl() { py::module_::import("PyKDL"); }
 
 template<typename T> py::object to_pykdl(const T &value)
 {
@@ -466,26 +463,36 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
     // The Env runs on mujoco-owned objects, so Python can call the mujoco API on the live state.
     void wire_adopt()
     {
-        env.adopt = [this](mjModel *m, mjData *d) {
+        env.adopt = [this](mjModel *m, mjData *d) -> std::pair<mjModel *, mjData *> {
             py::gil_scoped_acquire gil;
-            const int              size = mj_sizeModel(m);
-            std::string            mjb(static_cast<size_t>(size), '\0');
-            mj_saveModel(m, nullptr, mjb.data(), size);
-            py::module_ mujoco = py::module_::import("mujoco");
-            py::dict    assets;
-            assets["scene.mjb"] = py::bytes(mjb);
-            next_model = mujoco.attr("MjModel").attr("from_binary_path")("scene.mjb", assets);
-            next_data  = mujoco.attr("MjData")(next_model);
-            auto *am =
-              reinterpret_cast<mjModel *>(next_model.attr("_address").cast<std::uintptr_t>());
-            auto *ad =
-              reinterpret_cast<mjData *>(next_data.attr("_address").cast<std::uintptr_t>());
-            // An .mjb drops the compiler signature, which save_model_xml's mj_copyBack checks.
-            am->signature = m->signature;
-            mj_copyData(ad, m, d);
-            mj_kdl::destroy_scene(m, d);
-            return std::pair{ am, ad };
+            try {
+                return copy_to_mujoco(m, d);
+            } catch (const std::exception &err) {
+                MJ_LOG_ERROR("the scene could not be handed to mujoco: " << err.what());
+                return { nullptr, nullptr };
+            }
         };
+    }
+
+    std::pair<mjModel *, mjData *> copy_to_mujoco(mjModel *m, mjData *d)
+    {
+        const int   size = mj_sizeModel(m);
+        std::string mjb(static_cast<size_t>(size), '\0');
+        mj_saveModel(m, nullptr, mjb.data(), size);
+        py::module_ mujoco = py::module_::import("mujoco");
+        py::dict    assets;
+        assets["scene.mjb"] = py::bytes(mjb);
+        py::object model    = mujoco.attr("MjModel").attr("from_binary_path")("scene.mjb", assets);
+        py::object data     = mujoco.attr("MjData")(model);
+        auto *am = reinterpret_cast<mjModel *>(model.attr("_address").cast<std::uintptr_t>());
+        auto *ad = reinterpret_cast<mjData *>(data.attr("_address").cast<std::uintptr_t>());
+        // An .mjb drops the compiler signature, which save_model_xml's mj_copyBack checks.
+        am->signature = m->signature;
+        mj_copyData(ad, m, d);
+        mj_kdl::destroy_scene(m, d);
+        next_model = std::move(model);
+        next_data  = std::move(data);
+        return { am, ad };
     }
 
     // After a (re)build returns, the new pair is in use and the old one can go.
