@@ -61,11 +61,16 @@ def main() -> int:
 
         start = kdl.Frame()
         fk.JntToCart(joints(HOME_POSE), start)
-        for _ in range(STEPS):
-            env.update()
-            robot.jnt_trq_cmd = gravity(dyn, robot.jnt_pos_msr)
-            if not env.step():
+        steps = 0
+        while steps < STEPS:
+            state = env.poll()
+            if state == mjk.RunState.Stopped:
                 break
+            if state == mjk.RunState.Run:
+                env.update()
+                robot.jnt_trq_cmd = gravity(dyn, robot.jnt_pos_msr)
+                env.step()
+                steps += 1
             viewer.pace()
         env.update()
 

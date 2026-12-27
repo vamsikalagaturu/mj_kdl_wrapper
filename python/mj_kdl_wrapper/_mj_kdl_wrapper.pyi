@@ -82,7 +82,6 @@ class Condim(_Enum):
 class Integrator(_Enum):
     Robot: ClassVar[Integrator]
     Euler: ClassVar[Integrator]
-    RK4: ClassVar[Integrator]
     Implicit: ClassVar[Integrator]
     ImplicitFast: ClassVar[Integrator]
     Discrete: ClassVar[Integrator]

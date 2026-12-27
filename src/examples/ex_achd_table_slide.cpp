@@ -322,11 +322,22 @@ int main(int argc, char **argv)
     bool solver_ok = true;
     bool finished  = false;
     while (true) {
+        const mj_kdl::RunState state = mj_kdl::poll(&env);
+        if (state == mj_kdl::RunState::Stopped) break;
+        // A reset in the window restarts the task, paused or not.
+        if (restarted) {
+            restarted = false;
+            restart_task();
+        }
+        if (state == mj_kdl::RunState::Paused) {
+            mj_kdl::pace_realtime(&viewer);
+            continue;
+        }
         if (!control()) {
             solver_ok = false;
             break;
         }
-        if (!mj_kdl::step(&env)) break;
+        mj_kdl::step(&env);
         elbow_min = std::min(elbow_min, elbow_height(env));
         if (phase == Phase::Approach && touches(env.data, table_geom)) {
             touchdown = site_sink_speed(env.model, env.data, tcp_site);
@@ -342,11 +353,6 @@ int main(int argc, char **argv)
             if (reaction > 0.0) ++contact_steps;
             reaction_sum += reaction;
             ++reaction_count;
-        }
-        if (restarted) {
-            restarted = false;
-            restart_task();
-            continue;
         }
         mj_kdl::pace_realtime(&viewer);
         if (phase == Phase::Approach && phase_steps >= kApproachSteps) break;

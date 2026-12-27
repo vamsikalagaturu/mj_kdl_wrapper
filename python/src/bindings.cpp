@@ -1121,7 +1121,6 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
     py::enum_<mj_kdl::Integrator>(m, "Integrator")
       .value("Robot", mj_kdl::Integrator::Robot)
       .value("Euler", mj_kdl::Integrator::Euler)
-      .value("RK4", mj_kdl::Integrator::RK4)
       .value("Implicit", mj_kdl::Integrator::Implicit)
       .value("ImplicitFast", mj_kdl::Integrator::ImplicitFast)
       .value("Discrete", mj_kdl::Integrator::Discrete);

@@ -54,8 +54,9 @@ contact before an impact so a fast convex geom does not pass through a thin one 
 (MuJoCo's `doc/computation/speculative.rst`); a scene MJCF that enables the flag keeps it.
 `integrator` and `solver` (`Integrator::Robot`, `Solver::Robot` by default) keep the first
 robot's MuJoCo options (Gen3: implicitfast, Newton) unless set; cloth and other flex elasticity
-needs `Integrator::Discrete` (or `Euler`, `RK4`), as MuJoCo 4.0 no longer supports it under the
-implicit integrators.
+needs `Integrator::Discrete` (or `Euler`), as MuJoCo 4.0 no longer supports it under the
+implicit integrators. RK4 is not offered: `step()` is split in two and MuJoCo would run it as
+Euler, so a model whose `<option>` asks for it fails the build unless `integrator` is set.
 
 ```cpp
 #include "example_paths.hpp"

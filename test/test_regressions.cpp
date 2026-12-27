@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -84,6 +86,177 @@ TEST_F(RebuildTest, AddObjectKeepsThePhysicsStateAndTheCommands)
     EXPECT_EQ(robot_.jnt_trq_cmd, trq_in);
     mj_kdl::update(&env_);
     EXPECT_EQ(robot_.jnt_pos_msr, q_msr);
+}
+
+static double max_abs(const std::vector<double> &values)
+{
+    double m = 0.0;
+    for (double v : values) m = std::max(m, std::abs(v));
+    return m;
+}
+
+TEST_F(RebuildTest, ARebuildKeepsTheMeasuredTorques)
+{
+    mj_kdl::reset(&env_);
+    for (int k = 0; k < 500; ++k) {
+        mj_kdl::update(&env_);
+        mj_kdl::step(&env_);
+    }
+    mj_kdl::update(&env_);
+    ASSERT_LT(max_abs(robot_.jnt_trq_msr), 0.1) << "gravity is compensated in POSITION";
+
+    ASSERT_TRUE(mj_kdl::scene_add_object(&env_, make_box("box", 0.5)));
+    mj_kdl::update(&env_);
+    EXPECT_LT(max_abs(robot_.jnt_trq_msr), 0.1);
+}
+
+TEST_F(RebuildTest, ARebuildKeepsAModeSetByRobotIndex)
+{
+    mj_kdl::cleanup(&robot_);
+    ASSERT_TRUE(mj_kdl::set_control_mode(&env_, 0, mj_kdl::CtrlMode::TORQUE));
+    const int disabled = env_.model->opt.disableactuator;
+    ASSERT_TRUE(mj_kdl::scene_add_object(&env_, make_box("box", 0.5)));
+    EXPECT_EQ(env_.model->opt.disableactuator, disabled);
+}
+
+TEST_F(RebuildTest, AResetHookThatMovesTheArmReadsItsOwnTorques)
+{
+    KDL::JntArray q(robot_.n_joints);
+    q(1)           = 0.26;
+    q(3)           = -2.2;
+    env_.on_reset  = [&](mj_kdl::ResetContext *) {
+        mj_kdl::set_joint_pos(&robot_, q);
+        for (int i = 0; i < robot_.n_joints; ++i) robot_.jnt_pos_cmd[i] = q(i);
+    };
+    mj_kdl::ResetOptions options;
+    options.use_keyframe = false;
+    mj_kdl::reset(&env_, &options);
+    EXPECT_LT(max_abs(robot_.jnt_trq_msr), 0.1) << "the servos already hold the new pose";
+}
+
+TEST_F(RebuildTest, TheFirstTorqueStepCarriesNoGravityCompensation)
+{
+    mj_kdl::reset(&env_);
+    for (int k = 0; k < 500; ++k) {
+        mj_kdl::update(&env_);
+        mj_kdl::step(&env_);
+    }
+    ASSERT_TRUE(mj_kdl::set_control_mode(&robot_, mj_kdl::CtrlMode::TORQUE));
+    for (int i = 0; i < robot_.n_joints; ++i) robot_.jnt_trq_cmd[i] = env_.data->qfrc_bias[i];
+    mj_kdl::update(&env_);
+    mj_kdl::step(&env_);
+    mj_kdl::update(&env_);
+    EXPECT_LT(max_abs(robot_.jnt_vel_msr), 1e-4) << "exact gravity torques hold the arm";
+}
+
+TEST_F(RebuildTest, AReinitDropsTheOldOverlays)
+{
+    mj_kdl::add_trace_segment(&env_, KDL::Vector(0, 0, 0), KDL::Vector(1, 1, 1));
+    ASSERT_EQ(mj_kdl::overlay_geoms(&env_).size(), 1u);
+    ASSERT_TRUE(mj_kdl::init_env(&env_, &spec_));
+    EXPECT_TRUE(mj_kdl::overlay_geoms(&env_).empty());
+}
+
+// An MJCF file for the length of a test.
+struct TempMjcf
+{
+    fs::path path;
+    TempMjcf(const char *name, const char *xml) : path(fs::temp_directory_path() / name)
+    {
+        std::ofstream(path) << xml;
+    }
+    ~TempMjcf() { fs::remove(path); }
+};
+
+static mj_kdl::SceneSpec empty_scene()
+{
+    mj_kdl::SceneSpec spec;
+    spec.timestep  = 0.001;
+    spec.gravity   = { 0.0, 0.0, 0.0 };
+    spec.use_stage = false;
+    return spec;
+}
+
+// The orientation actuator takes several controls, so the motor's id is not its ctrl address.
+TEST(MultiControlActuator, TheMotorAfterItGetsItsOwnCommand)
+{
+    const TempMjcf    xml("mj_kdl_multi_ctrl.xml", R"(<mujoco><worldbody><body name="ball">
+      <joint name="ball" type="ball"/><geom type="box" size=".1 .1 .1"/>
+      <body name="arm" pos="0 0 .3"><joint name="hinge" type="hinge"/>
+      <geom type="box" size=".05 .05 .05"/></body></body></worldbody>
+      <actuator><orientation name="ori" joint="ball" kp="10"/>
+      <motor name="motor" joint="hinge" gear="2"/></actuator></mujoco>)");
+    mj_kdl::SceneSpec spec = empty_scene();
+    spec.robots.emplace_back();
+    spec.robots.back().path = xml.path.string();
+    spec.robots.back().modes.clear();
+    mj_kdl::Env env;
+    ASSERT_TRUE(mj_kdl::init_env(&env, &spec));
+    const int motor = mj_name2id(env.model, mjOBJ_ACTUATOR, "motor");
+    const int ctrl  = env.model->actuator_ctrladr[motor];
+    ASSERT_NE(ctrl, motor);
+
+    mj_kdl::Robot arm;
+    ASSERT_TRUE(mj_kdl::init_robot_from_mjcf(&arm, &env, "ball", "arm"));
+    ASSERT_EQ(arm.ctrl_mode, mj_kdl::CtrlMode::TORQUE);
+    arm.jnt_trq_cmd[0] = 3.0;
+    mj_kdl::update(&env);
+    EXPECT_EQ(env.data->ctrl[ctrl], 1.5) << "torque over gear";
+    EXPECT_EQ(env.data->ctrl[motor], 0.0);
+
+    EXPECT_EQ(mj_kdl::bind_scene_actuator(&env.scene, "ori"), nullptr) << "several controls";
+    const mj_kdl::SceneActuatorSlot *slot = mj_kdl::bind_scene_actuator(&env.scene, "hinge");
+    ASSERT_NE(slot, nullptr);
+    EXPECT_EQ(slot->ctrl_id, ctrl);
+}
+
+TEST(SceneOptions, AModelAskingForRK4IsRefusedUnlessTheSceneSetsAnother)
+{
+    const TempMjcf    xml("mj_kdl_rk4.xml", R"(<mujoco><option integrator="RK4"/><worldbody>
+      <body name="b"><geom type="box" size=".1 .1 .1"/></body></worldbody></mujoco>)");
+    mj_kdl::SceneSpec spec = empty_scene();
+    spec.robots.emplace_back();
+    spec.robots.back().path = xml.path.string();
+    mj_kdl::Env          env;
+    const mj_kdl::Status s = mj_kdl::init_env(&env, &spec);
+    EXPECT_FALSE(s);
+    EXPECT_NE(s.error.find("RK4"), std::string::npos) << s.error;
+    spec.integrator = mj_kdl::Integrator::Euler;
+    EXPECT_TRUE(mj_kdl::init_env(&env, &spec));
+}
+
+// The offset composes with the root's own orientation, whichever way that is authored.
+TEST(AttachOffset, KeepsARootAuthoredInEulerAnglesOnEveryParent)
+{
+    const TempMjcf stand("mj_kdl_stand.xml", R"(<mujoco><worldbody><body name="stand">
+      <geom type="box" size=".1 .1 .1"/><site name="top" pos="0 0 1"/></body></worldbody></mujoco>)");
+    const TempMjcf part("mj_kdl_euler.xml", R"(<mujoco><compiler angle="degree"/><worldbody>
+      <body name="part" euler="0 0 30"><geom type="box" size=".1 .1 .1"/></body></worldbody>
+      </mujoco>)");
+    for (const mj_kdl::ElementRef &parent :
+         { mj_kdl::ElementRef{ "", "stand", mj_kdl::ElementKind::Body },
+           mj_kdl::ElementRef{ "", "top", mj_kdl::ElementKind::Site } }) {
+        mj_kdl::SceneSpec   spec = empty_scene();
+        mj_kdl::SceneObject base;
+        base.name      = "stand";
+        base.mjcf_path = stand.path.string();
+        base.fixed     = true;
+        spec.objects   = { base };
+        mj_kdl::ModelInstance inst;
+        inst.id        = "x";
+        inst.mjcf_path = part.path.string();
+        inst.parent    = parent;
+        inst.quat[2] = inst.quat[3] = std::sqrt(0.5); // 90 deg about z
+        spec.instances = { inst };
+        mj_kdl::Env          env;
+        const mj_kdl::Status s = mj_kdl::init_env(&env, &spec);
+        ASSERT_TRUE(s) << s.error;
+        KDL::Frame frame;
+        ASSERT_TRUE(mj_kdl::get_body_frame(&env, "x/part", &frame));
+        double roll, pitch, yaw;
+        frame.M.GetRPY(roll, pitch, yaw);
+        EXPECT_NEAR(yaw, 120.0 * M_PI / 180.0, 1e-9) << "on " << parent.name;
+    }
 }
 
 TEST_F(RebuildTest, FailedRemoveKeepsTheObjectOrder)

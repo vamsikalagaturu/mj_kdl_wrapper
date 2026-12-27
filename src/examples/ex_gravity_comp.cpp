@@ -52,10 +52,15 @@ int main(int argc, char *argv[])
 
     KDL::Frame ee_start;
     fk.JntToCart(q_home, ee_start);
-    for (int step = 0; step < kSteps; ++step) {
-        mj_kdl::update(&env);
-        ex::pd_gravity(robot, dyn, q_home);
-        if (!mj_kdl::step(&env)) break;
+    for (int step = 0; step < kSteps;) {
+        const mj_kdl::RunState state = mj_kdl::poll(&env);
+        if (state == mj_kdl::RunState::Stopped) break;
+        if (state == mj_kdl::RunState::Run) {
+            mj_kdl::update(&env);
+            ex::pd_gravity(robot, dyn, q_home);
+            mj_kdl::step(&env);
+            ++step;
+        }
         mj_kdl::pace_realtime(&viewer);
     }
     mj_kdl::update(&env);

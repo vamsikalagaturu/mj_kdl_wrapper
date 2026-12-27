@@ -292,14 +292,18 @@ def main() -> int:
             viewer.open(env, "ex_achd_table_slide.py")
         restarted[0] = False
         while not slide.done():
-            slide.control()
-            if not env.step():
+            state = env.poll()
+            if state == mjk.RunState.Stopped:
                 break
-            viewer.pace()
-            slide.measure()
+            # A reset in the window restarts the task, paused or not.
             if restarted[0]:
                 restarted[0] = False
                 slide.restart()
+            if state == mjk.RunState.Run:
+                slide.control()
+                env.step()
+                slide.measure()
+            viewer.pace()
 
         env.update()
         err = kdl.diff(slide.tcp(), slide.target)

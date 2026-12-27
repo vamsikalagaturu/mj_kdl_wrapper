@@ -272,9 +272,10 @@ enum class Condim : int { Tangential = 3, Torsional = 4, Rolling = 6 };
 /**
  * @ingroup grp_types
  * MuJoCo's <option integrator> for SceneSpec::integrator; Robot keeps the first robot's (Gen3:
- * ImplicitFast). Cloth and other flex elasticity needs Discrete (or Euler, RK4).
+ * ImplicitFast). Cloth and other flex elasticity needs Discrete (or Euler). RK4 is left out:
+ * step() cannot run it, so a scene whose models ask for it fails to build unless this is set.
  */
-enum class Integrator { Robot, Euler, RK4, Implicit, ImplicitFast, Discrete };
+enum class Integrator { Robot, Euler, Implicit, ImplicitFast, Discrete };
 
 /**
  * @ingroup grp_types
@@ -418,7 +419,7 @@ struct SceneSpec
     std::vector<SceneObject> objects;
     std::vector<SiteSpec>    sites;
     std::vector<CameraSpec>  cameras;
-    // Composed after objects and robots, in order; they do not set the scene's <option>.
+    // Composed after objects and robots, in order.
     std::vector<ModelInstance> instances;
 };
 

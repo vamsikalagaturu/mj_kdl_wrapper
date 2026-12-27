@@ -156,20 +156,10 @@ extern const char *const kDefaultStageXml;
 // name, so renaming the root body makes every free joint under it fail to compile.
 static mjsBody *world_body(mjSpec *spec) { return mjs_findBody(spec, "world"); }
 
-// MuJoCo quaternion [w,x,y,z] <-> KDL::Rotation [x,y,z,w].
+// MuJoCo quaternion [w,x,y,z] -> KDL::Rotation [x,y,z,w].
 static KDL::Rotation mj_quat_to_kdl_rot(const double *q)
 {
     return KDL::Rotation::Quaternion(q[1], q[2], q[3], q[0]);
-}
-
-static void kdl_rot_to_mj_quat(const KDL::Rotation &R, double q[4])
-{
-    double qx, qy, qz, qw;
-    R.GetQuaternion(qx, qy, qz, qw);
-    q[0] = qw;
-    q[1] = qx;
-    q[2] = qy;
-    q[3] = qz;
 }
 
 static KDL::Rotation mj_xmat_to_kdl_rot(const double *m)
@@ -198,6 +188,8 @@ static void absolutize_asset_files(mjSpec *spec)
         resolve(mjs_asMesh(e)->file, spec->compiler.meshdir);
     for (mjsElement *e = mjs_firstElement(spec, mjOBJ_HFIELD); e; e = mjs_nextElement(spec, e))
         resolve(mjs_asHField(e)->file, spec->compiler.meshdir);
+    for (mjsElement *e = mjs_firstElement(spec, mjOBJ_SKIN); e; e = mjs_nextElement(spec, e))
+        resolve(mjs_asSkin(e)->file, spec->compiler.meshdir);
     for (mjsElement *e = mjs_firstElement(spec, mjOBJ_TEXTURE); e; e = mjs_nextElement(spec, e))
         resolve(mjs_asTexture(e)->file, spec->compiler.texturedir);
 }
@@ -297,30 +289,8 @@ static Status attach_child(
     mjsElement *parent = nullptr;
     if (Status s = resolve_parent(spec, target, &parent); !s) return s;
 
-    double mj_quat[4];
-    quat_xyzw_to_mj_quat(quat, mj_quat);
-
-    mjsElement *attach_parent = parent;
-    if (mjsBody *body_parent = mjs_asBody(parent)) {
-        mjsFrame *frame = mjs_addFrame(body_parent, nullptr);
-        frame->pos[0]   = pos[0];
-        frame->pos[1]   = pos[1];
-        frame->pos[2]   = pos[2];
-        for (int i = 0; i < 4; ++i) frame->quat[i] = mj_quat[i];
-        attach_parent = frame->element;
-    } else {
-        // Site/frame parents do not accept mjs_addFrame: the offset rides on the child root.
-        KDL::Frame user(mj_quat_to_kdl_rot(mj_quat), KDL::Vector(pos[0], pos[1], pos[2]));
-        KDL::Frame child(
-          mj_quat_to_kdl_rot(child_root->quat),
-          KDL::Vector(child_root->pos[0], child_root->pos[1], child_root->pos[2])
-        );
-        KDL::Frame composed = user * child;
-        child_root->pos[0]  = composed.p.x();
-        child_root->pos[1]  = composed.p.y();
-        child_root->pos[2]  = composed.p.z();
-        kdl_rot_to_mj_quat(composed.M, child_root->quat);
-    }
+    // mjs_attach takes a body only into a frame or a site.
+    if (mjsBody *body = mjs_asBody(parent)) parent = mjs_addFrame(body, nullptr)->element;
 
     // The child's unnamed top-level default class is written back nameless by mj_saveXML, which
     // mj_loadXML then rejects; give it the child model's name.
@@ -329,8 +299,13 @@ static Status attach_child(
     if (child_def && child->modelname) {
         mjs_setName(child_def->element, (prefix + mjs_getString(child->modelname)).c_str());
     }
-    mjsElement *attached = mjs_attach(attach_parent, child_root->element, prefix.c_str(), "");
+    mjsElement *attached = mjs_attach(parent, child_root->element, prefix.c_str(), "");
     if (!attached) MJ_FAIL("mjs_attach failed: " << mjs_getError(spec));
+    // In a frame of its own: the root's orientation may be authored as euler, axisangle, ...
+    mjsFrame *offset = mjs_addFrame(mjs_getParent(attached), mjs_getFrame(attached));
+    std::copy_n(pos, 3, offset->pos);
+    quat_xyzw_to_mj_quat(quat, offset->quat);
+    mjs_setFrame(attached, offset);
     if (attached_out) *attached_out = mjs_asBody(attached);
     return {};
 }
@@ -845,6 +820,18 @@ static int
 
 static int mode_group(int robot, int mode) { return 1 + 3 * robot + mode; }
 
+// An actuator may take several controls and give several outputs, so its id indexes neither ctrl
+// and ctrlrange nor gear, length and velocity.
+static mjtNum &ctrl_of(const mjModel *m, mjData *d, int actuator)
+{
+    return d->ctrl[m->actuator_ctrladr[actuator]];
+}
+
+static double gear_of(const mjModel *m, int actuator)
+{
+    return m->actuator_gear[6 * m->actuator_outadr[actuator]];
+}
+
 // joint_names' MuJoCo addresses and the mode m is in; *out (env aside) changes only on success.
 static Status resolve_joints(
   const mjModel                  *m,
@@ -869,8 +856,9 @@ static Status resolve_joints(
         in.kdl_to_mj_qpos.push_back(m->jnt_qposadr[id]);
         in.kdl_to_mj_dof.push_back(m->jnt_dofadr[id]);
         // A mode group says which mode an actuator serves; ungrouped ones serve their native mode.
-        for (int ai = 0; ai < m->nu; ++ai) {
+        for (int ai = 0; ai < m->nactuator; ++ai) {
             if (m->actuator_trntype[ai] != mjTRN_JOINT || m->actuator_trnid[2 * ai] != id) continue;
+            if (m->actuator_ctrlnum[ai] != 1) continue;
             const int group = m->actuator_group[ai];
             int       mode  = -1;
             if (group >= 1 && group <= 30) {
@@ -1137,6 +1125,7 @@ void cleanup(Env *env)
         r->data       = nullptr;
     }
     env->robots.clear();
+    clear_trace(env);
     release_pair(env->model, env->data, env->_impl->adopted);
     env->_impl->adopted = false;
     env->model          = nullptr;
@@ -1472,9 +1461,6 @@ Status
     case Integrator::Euler:
         scene->option.integrator = mjINT_EULER;
         break;
-    case Integrator::RK4:
-        scene->option.integrator = mjINT_RK4;
-        break;
     case Integrator::Implicit:
         scene->option.integrator = mjINT_IMPLICIT;
         break;
@@ -1485,6 +1471,10 @@ Status
         scene->option.integrator = mjINT_DISCRETE;
         break;
     }
+    // step() is mj_step2 + mj_step1, and mj_step2 integrates RK4 as Euler without a word.
+    if (scene->option.integrator == mjINT_RK4)
+        MJ_FAIL("a model asks for the RK4 integrator, which step() cannot run; set "
+                "SceneSpec::integrator");
     switch (sc->solver) {
     case Solver::Robot:
         break;
@@ -1547,7 +1537,7 @@ Status resolve(const SceneResolver *resolver, const ElementRef &ref, std::string
 static bool rebind_scene(Env *env);
 
 static Status resolve_ft(const mjModel *m, ForceTorqueSensor *sensor);
-static Status switch_control_mode(Robot *r, CtrlMode mode, bool seed_ports);
+static void   set_gravity_compensation(Robot *r, bool on);
 
 // What a registered robot becomes on a rebuilt model.
 struct RobotRebind
@@ -1579,21 +1569,17 @@ static Status resolve_robots(const Env *env, const mjModel *m, std::vector<Robot
 static void rebind_robots(Env *env, std::vector<RobotRebind> *rebinds)
 {
     for (size_t k = 0; k < env->robots.size(); ++k) {
-        Robot           *r           = env->robots[k];
-        const RobotPorts ports       = *r;
-        const bool       was_applied = r->_impl->mode_applied;
-        const CtrlMode   was         = r->_impl->applied_mode;
-        r->model                     = env->model;
-        r->data                      = env->data;
-        *r->_impl                    = std::move((*rebinds)[k].in);
-        r->ft_sensors                = std::move((*rebinds)[k].ft_sensors);
-        // The rebuilt model starts in the native mode; carry on in the one the robot was in.
-        if (was_applied && was != r->_impl->applied_mode) (void)switch_control_mode(r, was, false);
-        static_cast<RobotPorts &>(*r) = ports;
+        Robot *r      = env->robots[k];
+        r->model      = env->model;
+        r->data       = env->data;
+        *r->_impl     = std::move((*rebinds)[k].in);
+        r->ft_sensors = std::move((*rebinds)[k].ft_sensors);
+        if (r->_impl->mode_applied)
+            set_gravity_compensation(r, r->_impl->applied_mode != CtrlMode::TORQUE);
     }
 }
 
-// Time, and qpos/qvel/act of every joint and actuator the old model names too.
+// Time, and qpos/qvel/act/ctrl of every joint and actuator the old model names too.
 static void carry_state(const mjModel *om, const mjData *od, const mjModel *nm, mjData *nd)
 {
     nd->time = od->time;
@@ -1607,18 +1593,23 @@ static void carry_state(const mjModel *om, const mjData *od, const mjModel *nm, 
         mju_copy(nd->qpos + nm->jnt_qposadr[j], od->qpos + om->jnt_qposadr[oj], nq);
         mju_copy(nd->qvel + nm->jnt_dofadr[j], od->qvel + om->jnt_dofadr[oj], nv);
     }
-    for (int a = 0; a < nm->nu; ++a) {
+    for (int a = 0; a < nm->nactuator; ++a) {
         const char *name = mj_id2name(nm, mjOBJ_ACTUATOR, a);
         const int   oa   = name ? mj_name2id(om, mjOBJ_ACTUATOR, name) : -1;
-        const int   n    = nm->actuator_actnum[a];
-        if (oa < 0 || n == 0 || om->actuator_actnum[oa] != n) continue;
-        mju_copy(nd->act + nm->actuator_actadr[a], od->act + om->actuator_actadr[oa], n);
+        if (oa < 0) continue;
+        const int nact = nm->actuator_actnum[a], nctrl = nm->actuator_ctrlnum[a];
+        if (nact > 0 && om->actuator_actnum[oa] == nact)
+            mju_copy(nd->act + nm->actuator_actadr[a], od->act + om->actuator_actadr[oa], nact);
+        if (om->actuator_ctrlnum[oa] == nctrl)
+            mju_copy(&ctrl_of(nm, nd, a), od->ctrl + om->actuator_ctrladr[oa], nctrl);
     }
 }
 
 // Swap in a rebuilt pair, or leave env as it was when a robot no longer resolves.
 static Status swap_scene(Env *env, mjModel *m, mjData *d)
 {
+    // Carry on in the control modes that are on: owners, and so mode groups, are the same.
+    m->opt.disableactuator = env->model->opt.disableactuator;
     // Before adopt, whose copy keeps the structure, so a failure has nothing to undo.
     std::vector<RobotRebind> rebinds;
     if (Status s = resolve_robots(env, m, &rebinds); !s) {
@@ -1628,26 +1619,17 @@ static Status swap_scene(Env *env, mjModel *m, mjData *d)
     bool adopted = false;
     if (Status s = adopt_pair(env, &m, &d, &adopted); !s) return s;
     carry_state(env->model, env->data, m, d);
-    mj_forward(m, d);
-    // The old pair lives until its ctrl is carried over.
-    mjModel   *old_m       = env->model;
-    mjData    *old_d       = env->data;
-    const bool old_adopted = env->_impl->adopted;
-    env->model             = m;
-    env->data              = d;
-    env->_impl->adopted    = adopted;
+    release_pair(env->model, env->data, env->_impl->adopted);
+    env->model          = m;
+    env->data           = d;
+    env->_impl->adopted = adopted;
     // Rebuilds keep SceneSpec::instances, so only the model changes.
     env->resolver.model = m;
     forget_model(env);
     rebind_robots(env, &rebinds);
-    // After the mode switches, which seed ctrl from the joints: the commands as they were.
-    for (int a = 0; a < m->nu; ++a) {
-        const char *name = mj_id2name(m, mjOBJ_ACTUATOR, a);
-        const int   oa   = name ? mj_name2id(old_m, mjOBJ_ACTUATOR, name) : -1;
-        if (oa >= 0) d->ctrl[a] = old_d->ctrl[oa];
-    }
     rebind_scene(env);
-    release_pair(old_m, old_d, old_adopted);
+    // Last: the torques and wrenches the next update() reads need the commands and the modes.
+    ensure_kinematics(env);
     for_each_hook(env, &EnvHooks::on_rebuild, [env](const auto &fn) { fn(env); });
     return {};
 }
@@ -2123,12 +2105,13 @@ std::vector<double> joint_force_limits(const Robot *r, double fallback)
     for (int i = 0; i < r->n_joints; ++i) {
         const int a = r->_impl->mode_ctrl[static_cast<int>(r->ctrl_mode)][i];
         if (a < 0) continue;
-        const double gear = std::abs(m->actuator_gear[6 * a]);
+        const double gear = std::abs(gear_of(m, a));
+        const int    ci   = m->actuator_ctrladr[a];
         double       lim  = fallback;
         if (m->actuator_forcelimited[a]) lim = bound(m->actuator_forcerange + 2 * a) * gear;
         // TORQUE commands ctrl = tau / gear, clamped to ctrlrange.
-        if (trq && m->actuator_ctrllimited[a])
-            lim = std::min(lim, bound(m->actuator_ctrlrange + 2 * a) * gear);
+        if (trq && m->actuator_ctrllimited[ci])
+            lim = std::min(lim, bound(m->actuator_ctrlrange + 2 * ci) * gear);
         limits[i] = lim;
     }
     return limits;
@@ -2275,17 +2258,19 @@ static void read_measurements(Env *env)
     read_scene(env);
 }
 
-// Set while Env::on_reset or Env::on_state_edit runs, cleared even if it throws.
+// Set while Env::on_reset or Env::on_state_edit runs, restored even if it throws: one can run
+// inside the other, when a hook steps the Env.
 class InUserHook
 {
   public:
-    explicit InUserHook(Env *env) : flag_(env->_impl->in_user_hook) { flag_ = true; }
-    ~InUserHook() { flag_ = false; }
+    explicit InUserHook(Env *env) : flag_(env->_impl->in_user_hook), was_(flag_) { flag_ = true; }
+    ~InUserHook() { flag_ = was_; }
     InUserHook(const InUserHook &)            = delete;
     InUserHook &operator=(const InUserHook &) = delete;
 
   private:
-    bool &flag_;
+    bool      &flag_;
+    const bool was_;
 };
 
 /* What reset() restores. Each part's runtime state lives in one struct that is assigned afresh,
@@ -2305,9 +2290,10 @@ static void reset_part(std::vector<Robot *> &robots, Env *env)
             for (int mode = 0; mode < 3; ++mode) {
                 const int a = in.mode_ctrl[mode][i];
                 if (a < 0) continue;
-                env->data->ctrl[a] = mode == static_cast<int>(CtrlMode::POSITION)
-                                       ? env->model->actuator_gear[6 * a] * r->jnt_pos_msr[i]
-                                       : 0.0;
+                ctrl_of(env->model, env->data, a) =
+                  mode == static_cast<int>(CtrlMode::POSITION)
+                    ? gear_of(env->model, a) * r->jnt_pos_msr[i]
+                    : 0.0;
             }
         }
     }
@@ -2333,6 +2319,8 @@ template<Resettable... Parts> static void reset_parts(Env *env, Parts &...parts)
 {
     (reset_part(parts, env), ...);
 }
+
+static void apply_robot(Robot *r);
 
 ResetInfo reset(Env *env, const ResetOptions *options)
 {
@@ -2367,6 +2355,9 @@ ResetInfo reset(Env *env, const ResetOptions *options)
         const InUserHook in_hook(env);
         env->on_reset(&ctx);
     }
+    // Forces are read below: they need the commands the parts and the hook just set.
+    for (Robot *r : env->robots) apply_robot(r);
+    env->_impl->computed = false;
     read_measurements(env);
     return info;
 }
@@ -2386,19 +2377,21 @@ static Status switch_group(Env *env, int robot, CtrlMode mode)
     mjData   *d      = env->data;
     const int target = mode_group(robot, static_cast<int>(mode));
     bool      found  = false;
-    for (int a = 0; a < m->nu; ++a) {
-        if (m->actuator_group[a] != target) continue;
-        found = true;
+    for (int a = 0; a < m->nactuator; ++a) {
+        if (m->actuator_group[a] != target || m->actuator_ctrlnum[a] != 1) continue;
+        found         = true;
+        mjtNum   &u   = ctrl_of(m, d, a);
+        const int out = m->actuator_outadr[a];
         // Seed the new actuator where the joint already is, so switching does not jump.
         switch (mode) {
         case CtrlMode::POSITION:
-            d->ctrl[a] = d->actuator_length[a];
+            u = d->actuator_length[out];
             break;
         case CtrlMode::VELOCITY:
-            d->ctrl[a] = d->actuator_velocity[a];
+            u = d->actuator_velocity[out];
             break;
         case CtrlMode::TORQUE:
-            d->ctrl[a] = 0.0;
+            u = 0.0;
             break;
         }
     }
@@ -2468,6 +2461,8 @@ static void set_gravity_compensation(Robot *r, bool on)
     m->ngravcomp = 0;
     for (int b = 0; b < m->nbody; ++b) m->ngravcomp += m->body_gravcomp[b] != 0.0;
     m->flg_gravcomp = m->ngravcomp > 0;
+    // mj_step1 computes the compensation, so what it left is of the mode before.
+    r->_impl->env->_impl->computed = false;
 }
 
 static void apply_robot(Robot *r)
@@ -2486,7 +2481,7 @@ static void apply_robot(Robot *r)
     for (int i = 0; i < r->n_joints; ++i) {
         const int a = in.mode_ctrl[mode][i];
         if (a < 0) continue;
-        const double gear = m->actuator_gear[6 * a];
+        const double gear = gear_of(m, a);
         double       u    = 0.0;
         switch (r->ctrl_mode) {
         case CtrlMode::POSITION:
@@ -2499,8 +2494,9 @@ static void apply_robot(Robot *r)
             u = r->jnt_trq_cmd[i] / gear;
             break;
         }
-        d->ctrl[a]          = clamp_ctrlrange(m, a, u);
-        r->jnt_saturated[i] = d->ctrl[a] != u;
+        mjtNum &ctrl        = ctrl_of(m, d, a);
+        ctrl                = clamp_ctrlrange(m, m->actuator_ctrladr[a], u);
+        r->jnt_saturated[i] = ctrl != u;
     }
 }
 
@@ -2617,18 +2613,19 @@ SceneWrenchSlot *bind_scene_wrench(SceneState *s, const char *body_name)
     return &s->wrenches.back();
 }
 
-// The actuator of that name, or the one driving the joint of that name; -1 if neither.
-static int actuator_for_name(const mjModel *m, const char *name)
+// The ctrl address of the actuator of that name, or of the one driving the joint of that name;
+// -1 if neither, or if it takes several controls.
+static int ctrl_for_name(const mjModel *m, const char *name)
 {
     int aid = mj_name2id(m, mjOBJ_ACTUATOR, name);
     if (aid < 0) {
         // A model commands the joint it means; the actuator driving it carries its own name.
         const int jid = mj_name2id(m, mjOBJ_JOINT, name);
-        for (int i = 0; aid < 0 && jid >= 0 && i < m->nu; ++i) {
+        for (int i = 0; aid < 0 && jid >= 0 && i < m->nactuator; ++i) {
             if (m->actuator_trntype[i] == mjTRN_JOINT && m->actuator_trnid[2 * i] == jid) aid = i;
         }
     }
-    return aid;
+    return aid >= 0 && m->actuator_ctrlnum[aid] == 1 ? m->actuator_ctrladr[aid] : -1;
 }
 
 SceneActuatorSlot *bind_scene_actuator(SceneState *s, const char *name)
@@ -2637,9 +2634,9 @@ SceneActuatorSlot *bind_scene_actuator(SceneState *s, const char *name)
         MJ_LOG_ERROR("bind_scene_actuator: null scene state or name");
         return nullptr;
     }
-    const int aid = actuator_for_name(s->model, name);
-    if (aid < 0) {
-        MJ_LOG_ERROR("bind_scene_actuator: nothing actuates '" << name << "'");
+    const int ctrl = ctrl_for_name(s->model, name);
+    if (ctrl < 0) {
+        MJ_LOG_ERROR("bind_scene_actuator: no actuator with one control for '" << name << "'");
         return nullptr;
     }
     for (const auto &slot : s->actuators) {
@@ -2648,7 +2645,7 @@ SceneActuatorSlot *bind_scene_actuator(SceneState *s, const char *name)
             return nullptr;
         }
     }
-    s->actuators.push_back(SceneActuatorSlot{ {}, name, aid });
+    s->actuators.push_back(SceneActuatorSlot{ {}, name, ctrl });
     return &s->actuators.back();
 }
 
@@ -2678,7 +2675,7 @@ static bool rebind_scene(Env *env)
         if (slot.body_id < 0) unbound += " body '" + slot.name + "'";
     }
     for (auto &slot : s->actuators) {
-        slot.ctrl_id = actuator_for_name(model, slot.name.c_str());
+        slot.ctrl_id = ctrl_for_name(model, slot.name.c_str());
         if (slot.ctrl_id < 0) unbound += " actuator '" + slot.name + "'";
     }
     if (!unbound.empty())
