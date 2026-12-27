@@ -80,11 +80,17 @@ TEST(Viewer, DISABLED_AWindowFollowsRebuildsWhileTheEnvSteps)
     mj_kdl::Viewer second;
     EXPECT_FALSE(mj_kdl::open_viewer(&second, &env)) << "ImGui holds one window per process";
 
-    const auto run = [&env] {
-        for (int i = 0; i < 300; ++i) {
+    // Until the window drew a few frames, each of which changes its measured rate; under a
+    // sanitizer and a software renderer one can take seconds.
+    const auto run = [&env, &viewer] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+        for (int frames = 0; frames < 5;) {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "the window draws no frames";
+            const double fps = viewer.fps;
             mj_kdl::update(&env);
             ASSERT_TRUE(mj_kdl::step(&env));
-            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // let the window draw
+            frames += viewer.fps != fps;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
     run();
@@ -95,7 +101,6 @@ TEST(Viewer, DISABLED_AWindowFollowsRebuildsWhileTheEnvSteps)
     mj_kdl::reset(&env);
     run();
     EXPECT_TRUE(mj_kdl::is_running(&viewer));
-    EXPECT_GT(viewer.fps, 0.0);
     mj_kdl::cleanup(&viewer);
     fs::remove_all(dir);
 }
