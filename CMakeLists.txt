@@ -231,26 +231,9 @@ set(_MJ_KDL_BUILD_OROCOS_KDL FALSE)
 if(MJ_KDL_OROCOS_KDL_FROM_PACKAGE)
   find_package(orocos_kdl REQUIRED)
   set(orocos_kdl_LIBRARIES orocos-kdl)
-  set(orocos_kdl_DIR "found: orocos_kdl package")
-  message(STATUS "Orocos KDL: using found orocos_kdl package")
 elseif(MJ_KDL_OROCOS_KDL_INSTALL_DIR)
-  find_path(MJ_KDL_OROCOS_KDL_INCLUDE_DIR kdl/chain.hpp
-            PATHS "${MJ_KDL_OROCOS_KDL_INSTALL_DIR}/include"
-            NO_DEFAULT_PATH REQUIRED)
-  find_library(MJ_KDL_OROCOS_KDL_LIBRARY orocos-kdl
-               PATHS "${MJ_KDL_OROCOS_KDL_INSTALL_DIR}/lib"
-               NO_DEFAULT_PATH REQUIRED)
-  add_library(orocos-kdl SHARED IMPORTED GLOBAL)
-  set_target_properties(orocos-kdl PROPERTIES
-    IMPORTED_LOCATION "${MJ_KDL_OROCOS_KDL_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${MJ_KDL_OROCOS_KDL_INCLUDE_DIR}"
-    INTERFACE_LINK_LIBRARIES Eigen3::Eigen
-  )
-  get_target_property(_mj_kdl_eigen_inc Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
-  set(orocos_kdl_LIBRARIES    orocos-kdl)
-  set(orocos_kdl_INCLUDE_DIRS "${MJ_KDL_OROCOS_KDL_INCLUDE_DIR}" ${_mj_kdl_eigen_inc})
-  set(orocos_kdl_DIR          "installed: ${MJ_KDL_OROCOS_KDL_INSTALL_DIR}")
-  message(STATUS "Orocos KDL: using installed prefix ${MJ_KDL_OROCOS_KDL_INSTALL_DIR}")
+  find_package(orocos_kdl REQUIRED PATHS "${MJ_KDL_OROCOS_KDL_INSTALL_DIR}" NO_DEFAULT_PATH)
+  set(orocos_kdl_LIBRARIES orocos-kdl)
 else()
 set(_MJ_KDL_BUILD_OROCOS_KDL TRUE)
 set(_MJ_KDL_OROCOS_PREFIX "${CMAKE_BINARY_DIR}/orocos_kdl_install")
@@ -492,16 +475,14 @@ if(BUILD_PYTHON_BINDINGS)
           DESTINATION .
           FILES_MATCHING PATTERN "PyKDL*.so"
         )
-        install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt
-          DESTINATION .
-        )
         install(DIRECTORY "${_MJ_KDL_OROCOS_PREFIX}/lib/"
           DESTINATION mj_kdl_wrapper
           FILES_MATCHING PATTERN "liborocos-kdl.so*"
         )
-        install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt
-          DESTINATION mj_kdl_wrapper
-        )
+        # Next to each of the two libraries.
+        foreach(_dir . mj_kdl_wrapper)
+            install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt DESTINATION ${_dir})
+        endforeach()
     endif()
 
     pybind11_add_module(_mj_kdl_wrapper
@@ -517,10 +498,7 @@ if(BUILD_PYTHON_BINDINGS)
               MJ_KDL_PYTHON_${_component_upper})
             set_target_properties(mj_kdl_${_component} PROPERTIES
               INSTALL_RPATH "$ORIGIN;$ORIGIN/../mujoco")
-            install(TARGETS mj_kdl_${_component}
-              LIBRARY DESTINATION mj_kdl_wrapper
-              RUNTIME DESTINATION mj_kdl_wrapper
-            )
+            install(TARGETS mj_kdl_${_component} LIBRARY DESTINATION mj_kdl_wrapper)
         endif()
     endforeach()
     if(TARGET mj_kdl_viewer)
@@ -537,14 +515,7 @@ if(BUILD_PYTHON_BINDINGS)
       BUILD_RPATH "$<TARGET_FILE_DIR:mj_kdl_wrapper>"
       INSTALL_RPATH "$ORIGIN;$ORIGIN/../mujoco"
     )
-    install(TARGETS _mj_kdl_wrapper
-      LIBRARY DESTINATION mj_kdl_wrapper
-      RUNTIME DESTINATION mj_kdl_wrapper
-    )
-    install(TARGETS mj_kdl_wrapper
-      LIBRARY DESTINATION mj_kdl_wrapper
-      RUNTIME DESTINATION mj_kdl_wrapper
-    )
+    install(TARGETS _mj_kdl_wrapper mj_kdl_wrapper LIBRARY DESTINATION mj_kdl_wrapper)
     install(FILES
       NOTICE
       THIRD_PARTY_LICENSES.md
@@ -659,22 +630,16 @@ option(
 )
 
 if(MJ_KDL_INSTALL_CPP_PACKAGE)
-    install(TARGETS mj_kdl_wrapper
-      EXPORT mj_kdl_wrapperTargets
-      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    )
+    set(_mj_kdl_libraries mj_kdl_wrapper)
     foreach(_component mj_kdl_render mj_kdl_viewer mj_kdl_camera_ros)
         if(TARGET ${_component})
-            install(TARGETS ${_component}
-              EXPORT mj_kdl_wrapperTargets
-              RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-              LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-              ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-            )
+            list(APPEND _mj_kdl_libraries ${_component})
         endif()
     endforeach()
+    install(TARGETS ${_mj_kdl_libraries}
+      EXPORT mj_kdl_wrapperTargets
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
     # The prefix carries MuJoCo's libraries, headers, plugins and assets.
     install(FILES "${_MJ_KDL_MUJOCO_LIB}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(CODE "file(CREATE_LINK libmujoco.so.${MJ_KDL_MUJOCO_VERSION}
@@ -712,30 +677,21 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
           DESTINATION "${_MJ_KDL_CACHE_ROOT}/assets"
         )
     endif()
-    install(FILES include/mj_kdl_wrapper/mj_kdl_wrapper.hpp
-      "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mj_kdl_wrapper/version.hpp"
-      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper
-    )
+    set(_mj_kdl_headers include/mj_kdl_wrapper/mj_kdl_wrapper.hpp
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mj_kdl_wrapper/version.hpp")
     foreach(_header render viewer camera_ros)
         if(TARGET mj_kdl_wrapper::${_header})
-            install(FILES include/mj_kdl_wrapper/${_header}.hpp
-              DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper
-            )
+            list(APPEND _mj_kdl_headers include/mj_kdl_wrapper/${_header}.hpp)
         endif()
     endforeach()
     if(TARGET mj_kdl_wrapper::camera_ros)
-        install(FILES include/mj_kdl_wrapper/clock_ros.hpp
-          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper
-        )
+        list(APPEND _mj_kdl_headers include/mj_kdl_wrapper/clock_ros.hpp)
     endif()
+    install(FILES ${_mj_kdl_headers} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper)
 
     # libmujoco sits next to the libraries; KDL is either bundled ($ORIGIN, below) or loaded
     # from its own prefix.
-    foreach(_lib mj_kdl_wrapper mj_kdl_render mj_kdl_viewer)
-        if(TARGET ${_lib})
-            set_property(TARGET ${_lib} APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
-        endif()
-    endforeach()
+    set_property(TARGET ${_mj_kdl_libraries} APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
     set(_mj_kdl_kdl_dir "")
     if(NOT _MJ_KDL_BUILD_OROCOS_KDL)
         get_target_property(_mj_kdl_kdl_type orocos-kdl TYPE)
@@ -749,12 +705,8 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
           "MJ_KDL_INSTALL_BUNDLED_KDL=OFF: the installed library has no path to the KDL fork; "
           "the loader then takes the first liborocos-kdl it finds, possibly a system one.")
     endif()
-    if(TARGET mj_kdl_camera_ros)
-        set_property(TARGET mj_kdl_camera_ros APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
-        if(_mj_kdl_kdl_dir)
-            set_property(TARGET mj_kdl_camera_ros APPEND PROPERTY
-              INSTALL_RPATH "${_mj_kdl_kdl_dir}")
-        endif()
+    if(TARGET mj_kdl_camera_ros AND _mj_kdl_kdl_dir)
+        set_property(TARGET mj_kdl_camera_ros APPEND PROPERTY INSTALL_RPATH "${_mj_kdl_kdl_dir}")
     endif()
     set(_MJ_KDL_KDL_IN_PREFIX OFF)
     if(MJ_KDL_INSTALL_BUNDLED_KDL AND _MJ_KDL_BUILD_OROCOS_KDL)
@@ -766,7 +718,6 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
         install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt
           DESTINATION ${CMAKE_INSTALL_DOCDIR}
         )
-        set_property(TARGET mj_kdl_wrapper APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
     endif()
 
     # KDL flags come from the fork's orocos-kdl.pc; an external KDL also needs its rpath here.
