@@ -18,6 +18,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -144,15 +146,14 @@ static void sink_close(FfmpegSink *sink)
     }
 }
 
-using RgbDone = std::function<void(const std::uint8_t *rgb)>;
+// Takes a frame's pixels on the render thread; false when they could not be stored.
+using TakePixels = std::function<bool(std::span<const std::byte> rgb)>;
 
 // One frame handed to the render thread: everything it draws, copied on the caller's thread.
 struct RecorderJob
 {
-    enum class Kind { Record, Rgb, Callback } kind = Kind::Record;
-    std::uint8_t            *out                   = nullptr; // Rgb: the caller's buffer
-    RgbDone                  done;                            // Callback
-    std::shared_ptr<mjModel> model;                           // the recorder's copy
+    TakePixels               take;
+    std::shared_ptr<mjModel> model; // the recorder's copy
     std::uint64_t            model_gen = 0;
     DataPtr                  data; // sized for model
     std::vector<float>       colours;
@@ -164,7 +165,8 @@ struct RecorderJob
     std::uint64_t            seq = 0;
 };
 
-// The retained Filament objects for one model.
+// The retained Filament objects for one model. Renderables and lights leave the scene as they go,
+// so they are declared after, and destroyed before, the resources they draw with.
 struct ModelView
 {
     std::shared_ptr<mjModel>                  model;
@@ -185,7 +187,7 @@ struct VideoRecorderImpl
     std::unique_ptr<mujoco::Renderer>    renderer;
     mujoco::Renderer::SceneHandle        scene;
     mujoco::Renderer::RenderTargetHandle target;
-    ModelView                            view;
+    std::optional<ModelView>             view;
 
     // Caller's thread only.
     Env                     *env = nullptr; // the Env whose hooks keep model current
@@ -206,16 +208,6 @@ struct VideoRecorderImpl
     bool                    last_ok   = true; // result of job `finished`
 };
 
-static void release_view(ModelView *view)
-{
-    // Renderables and lights leave the scene as they go, before the resources they draw with.
-    view->decorations.reset();
-    view->renderables.reset();
-    view->lights.reset();
-    view->resources.reset();
-    view->model = nullptr;
-}
-
 // Studio's ModelScene, which only the viewer builds, reads the same custom numeric.
 static void set_clear_color(mjrfContext *ctx, const mjModel *m)
 {
@@ -228,8 +220,8 @@ static void set_clear_color(mjrfContext *ctx, const mjModel *m)
 
 static void make_view(VideoRecorderImpl *impl, const RecorderJob &job)
 {
-    ModelView &view = impl->view;
-    release_view(&view);
+    impl->view.reset(); // the old model's objects leave the scene first
+    ModelView     &view  = impl->view.emplace();
     const mjModel *m     = job.model.get();
     mjrfContext   *ctx   = impl->renderer->GetContext();
     mjrfScene     *scene = impl->renderer->GetScene(impl->scene);
@@ -248,17 +240,18 @@ static bool render_job(VideoRecorderImpl *impl, const RecorderJob &job)
     set_colours(job.model.get(), job.colours);
     job.model->vis  = job.vis;
     job.model->stat = job.stat;
-    if (!impl->view.model || impl->view.gen != job.model_gen) make_view(impl, job);
-    const mjModel *m = impl->view.model.get();
-    mjData        *d = job.data.get();
+    if (!impl->view || impl->view->gen != job.model_gen) make_view(impl, job);
+    ModelView     &retained = *impl->view;
+    const mjModel *m        = retained.model.get();
+    mjData        *d        = job.data.get();
 
     mjvCamera     cam      = job.cam;
     const mjrRect viewport = { 0, 0, impl->width, impl->height };
-    impl->view.lights->SetOptions(job.opt);
-    impl->view.lights->Update(d);
-    impl->view.renderables->SetOptions(job.opt);
-    impl->view.renderables->Update(d);
-    impl->view.decorations->Update(d, &job.opt, nullptr, &cam, viewport, nullptr, job.overlays);
+    retained.lights->SetOptions(job.opt);
+    retained.lights->Update(d);
+    retained.renderables->SetOptions(job.opt);
+    retained.renderables->Update(d);
+    retained.decorations->Update(d, &job.opt, nullptr, &cam, viewport, nullptr, job.overlays);
 
     mujoco::Renderer::View view;
     view.scene         = impl->scene;
@@ -267,22 +260,10 @@ static bool render_job(VideoRecorderImpl *impl, const RecorderJob &job)
     if (m->vis.headlight.active) {
         view.headlight = mujoco::Renderer::View::Headlight();
         std::copy_n(m->vis.headlight.diffuse, 3, view.headlight->color);
-        view.headlight->intensity = impl->view.lights->GetHeadlightIntensity();
+        view.headlight->intensity = retained.lights->GetHeadlightIntensity();
     }
     impl->renderer->Render({ &view, 1 });
-
-    const std::span<const std::byte> px = impl->renderer->GetPixels(impl->target);
-    switch (job.kind) {
-    case RecorderJob::Kind::Record:
-        return sink_write(&impl->sink, px.data(), px.size());
-    case RecorderJob::Kind::Rgb:
-        std::memcpy(job.out, px.data(), px.size());
-        return true;
-    case RecorderJob::Kind::Callback:
-        job.done(reinterpret_cast<const std::uint8_t *>(px.data()));
-        return true;
-    }
-    return false;
+    return job.take(impl->renderer->GetPixels(impl->target));
 }
 
 static void render_loop(VideoRecorderImpl *impl)
@@ -323,7 +304,7 @@ static void render_loop(VideoRecorderImpl *impl)
         impl->cv.notify_all();
 
         const bool rendered = render_job(impl, job);
-        job.done            = nullptr; // what it captured goes now, not a frame later
+        job.take            = nullptr; // what it captured goes now, not a frame later
         lock.lock();
         impl->failed   = impl->failed || !rendered;
         impl->last_ok  = rendered;
@@ -331,7 +312,7 @@ static void render_loop(VideoRecorderImpl *impl)
         lock.unlock();
         impl->cv.notify_all();
     }
-    release_view(&impl->view);
+    impl->view.reset();
     impl->renderer.reset();
 }
 
@@ -382,7 +363,7 @@ static void follow_env(VideoRecorderImpl *impl, Env *env)
 }
 
 // Waits only until the render thread has picked up the previous frame.
-static bool submit(VideoRecorder *vr, Env *env, RecorderJob job)
+static bool submit(VideoRecorder *vr, Env *env, TakePixels take)
 {
     auto                        *impl = static_cast<VideoRecorderImpl *>(vr->_impl);
     std::unique_lock<std::mutex> lock(impl->mtx);
@@ -404,13 +385,10 @@ static bool submit(VideoRecorder *vr, Env *env, RecorderJob job)
     }
     // Not pending, the render thread leaves the slot alone until the flag below is set.
     RecorderJob &slot = impl->job;
-    slot.kind         = job.kind;
-    slot.out          = job.out;
-    slot.done         = std::move(job.done);
+    slot.take         = std::move(take);
     // Frames are computed here: MuJoCo's global callbacks (Python's too) belong to this thread.
     ensure_kinematics(env);
-    if (!slot.data || slot.model_gen != impl->model_gen)
-        slot.data.reset(mj_makeData(env->model));
+    if (!slot.data || slot.model_gen != impl->model_gen) slot.data.reset(mj_makeData(env->model));
     if (!slot.data) {
         MJ_LOG_ERROR("recorder: out of memory for the frame's data");
         return false;
@@ -474,11 +452,12 @@ Status init_video_recorder(
 bool render_rgb(VideoRecorder *vr, Env *env, std::uint8_t *out)
 {
     if (!vr || !vr->_impl || !env || !env->model || !out) return false;
-    auto       *impl = static_cast<VideoRecorderImpl *>(vr->_impl);
-    RecorderJob job;
-    job.kind = RecorderJob::Kind::Rgb;
-    job.out  = out;
-    if (!submit(vr, env, std::move(job))) return false;
+    auto      *impl = static_cast<VideoRecorderImpl *>(vr->_impl);
+    const auto copy = [out](std::span<const std::byte> rgb) {
+        std::memcpy(out, rgb.data(), rgb.size());
+        return true;
+    };
+    if (!submit(vr, env, copy)) return false;
     std::unique_lock<std::mutex> lock(impl->mtx);
     const std::uint64_t          seq = impl->submitted;
     impl->cv.wait(lock, [impl, seq] { return impl->finished >= seq; });
@@ -488,17 +467,20 @@ bool render_rgb(VideoRecorder *vr, Env *env, std::uint8_t *out)
 bool render_rgb(VideoRecorder *vr, Env *env, std::function<void(const std::uint8_t *rgb)> done)
 {
     if (!vr || !vr->_impl || !env || !env->model || !done) return false;
-    RecorderJob job;
-    job.kind = RecorderJob::Kind::Callback;
-    job.done = std::move(done);
-    return submit(vr, env, std::move(job));
+    return submit(vr, env, [done = std::move(done)](std::span<const std::byte> rgb) {
+        done(reinterpret_cast<const std::uint8_t *>(rgb.data()));
+        return true;
+    });
 }
 
 bool record_frame(VideoRecorder *vr, Env *env)
 {
     if (!vr || !vr->_impl || !env || !env->model) return false;
-    if (!static_cast<VideoRecorderImpl *>(vr->_impl)->sink.pipe) return false;
-    return submit(vr, env, RecorderJob{});
+    FfmpegSink *sink = &static_cast<VideoRecorderImpl *>(vr->_impl)->sink;
+    if (!sink->pipe) return false;
+    return submit(vr, env, [sink](std::span<const std::byte> rgb) {
+        return sink_write(sink, rgb.data(), rgb.size());
+    });
 }
 
 void cleanup(VideoRecorder *vr)
