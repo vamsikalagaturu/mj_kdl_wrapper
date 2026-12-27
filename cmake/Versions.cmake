@@ -1,4 +1,4 @@
-set(MJ_KDL_VERSION "0.6.1")
+set(MJ_KDL_VERSION "0.6.2")
 # Names both the release archive and the source tag CMake downloads.
 set(MJ_KDL_MUJOCO_VERSION "4.2.0")
 # Of the release archives, from the .sha256 files published beside them.
