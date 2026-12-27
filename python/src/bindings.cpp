@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -38,16 +39,10 @@ using mj_kdl::SceneObject;
 using mj_kdl::SceneSpec;
 using mj_kdl::Shape;
 
-struct PyAttachTarget
-{
-    AttachKind  kind = AttachKind::World;
-    std::string name;
-};
-
 struct PyAttachmentSpec
 {
     std::string                                      mjcf_path;
-    PyAttachTarget                                   attach_to;
+    AttachTarget                                     attach_to;
     std::string                                      prefix;
     std::array<double, 3>                            pos  = { 0.0, 0.0, 0.0 };
     std::array<double, 4>                            quat = { 0.0, 0.0, 0.0, 1.0 };
@@ -59,7 +54,7 @@ struct PyRobotSpec
 {
     std::string                       path;
     std::string                       prefix;
-    PyAttachTarget                    attach_to;
+    AttachTarget                      attach_to;
     std::array<double, 3>             pos  = { 0.0, 0.0, 0.0 };
     std::array<double, 4>             quat = { 0.0, 0.0, 0.0, 1.0 };
     std::vector<PyAttachmentSpec>     attachments;
@@ -83,7 +78,7 @@ struct PySceneObject
     std::string                          name;
     std::string                          mjcf_path;
     std::string                          prefix;
-    PyAttachTarget                       attach_to;
+    AttachTarget                         attach_to;
     Shape                                shape = Shape::Unspecified;
     std::string                          mesh_path;
     std::optional<std::array<double, 3>> size;
@@ -137,44 +132,13 @@ struct PySceneSpec
     std::vector<PyModelInstance>         instances;
 };
 
-struct PyForceTorqueSensorSpec
-{
-    std::string name;
-    std::string force_sensor;
-    std::string torque_sensor;
-    std::string frame_site;
-};
-
-struct PyToolFrameSpec
-{
-    std::string                          tool_body;
-    std::string                          tcp_site;
-    std::vector<PyForceTorqueSensorSpec> ft_sensors;
-};
-
-struct PyToolFrameRef
-{
-    std::optional<ElementRef>                 tool_body;
-    std::optional<ElementRef>                 tcp_site;
-    std::vector<mj_kdl::ForceTorqueSensorRef> ft_sensors;
-};
-
-struct PyEnv;
 struct PyRobot;
-
-AttachTarget to_cpp(const PyAttachTarget &src)
-{
-    AttachTarget out;
-    out.kind = src.kind;
-    if (src.kind != AttachKind::World) out.name = src.name;
-    return out;
-}
 
 mj_kdl::AttachmentSpec to_cpp(const PyAttachmentSpec &src)
 {
     mj_kdl::AttachmentSpec out;
     out.mjcf_path = src.mjcf_path;
-    out.attach_to = to_cpp(src.attach_to);
+    out.attach_to = src.attach_to;
     out.prefix    = src.prefix;
     std::ranges::copy(src.pos, out.pos);
     std::ranges::copy(src.quat, out.quat);
@@ -188,7 +152,7 @@ RobotSpec to_cpp(const PyRobotSpec &src)
     RobotSpec out;
     out.path      = src.path;
     out.prefix    = src.prefix;
-    out.attach_to = to_cpp(src.attach_to);
+    out.attach_to = src.attach_to;
     std::ranges::copy(src.pos, out.pos);
     std::ranges::copy(src.quat, out.quat);
     out.attachments.reserve(src.attachments.size());
@@ -203,7 +167,7 @@ SceneObject to_cpp(const PySceneObject &src)
     out.name      = src.name;
     out.mjcf_path = src.mjcf_path;
     out.prefix    = src.prefix;
-    out.attach_to = to_cpp(src.attach_to);
+    out.attach_to = src.attach_to;
     out.shape     = src.shape;
     out.mesh_path = src.mesh_path;
     std::ranges::copy(src.pos, out.pos);
@@ -387,32 +351,6 @@ struct PyResetContext
     mj_kdl::ResetInfo    info;
 };
 
-mj_kdl::ToolFrameSpec to_cpp(const PyToolFrameSpec &src)
-{
-    mj_kdl::ToolFrameSpec out;
-    out.tool_body = src.tool_body;
-    out.tcp_site  = src.tcp_site;
-    out.ft_sensors.reserve(src.ft_sensors.size());
-    for (const auto &item : src.ft_sensors) {
-        out.ft_sensors.push_back(mj_kdl::ForceTorqueSensorSpec{
-          .name          = item.name,
-          .force_sensor  = item.force_sensor,
-          .torque_sensor = item.torque_sensor,
-          .frame_site    = item.frame_site,
-        });
-    }
-    return out;
-}
-
-mj_kdl::ToolFrameRef to_cpp(const PyToolFrameRef &src)
-{
-    mj_kdl::ToolFrameRef out;
-    out.tool_body  = src.tool_body;
-    out.tcp_site   = src.tcp_site;
-    out.ft_sensors = src.ft_sensors;
-    return out;
-}
-
 struct PyEnv : std::enable_shared_from_this<PyEnv>
 {
     PySceneSpec spec;
@@ -432,24 +370,21 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
 
     void wire_hooks()
     {
-        env.on_state_edit = [this](mj_kdl::Env *) {
-            py::gil_scoped_acquire gil;
-            if (!state_edit_callback || state_edit_callback.is_none()) return;
-            try {
-                state_edit_callback();
-            } catch (py::error_already_set &err) {
-                if (!hook_error) hook_error = std::move(err);
-            }
+        env.on_state_edit = [this](mj_kdl::Env *) { call_hook(state_edit_callback); };
+        env.on_reset      = [this](mj_kdl::ResetContext *ctx) {
+            call_hook(reset_callback, PyResetContext{ *ctx->options, *ctx->info });
         };
-        env.on_reset = [this](mj_kdl::ResetContext *ctx) {
-            py::gil_scoped_acquire gil;
-            if (!reset_callback || reset_callback.is_none()) return;
-            try {
-                reset_callback(PyResetContext{ *ctx->options, *ctx->info });
-            } catch (py::error_already_set &err) {
-                if (!hook_error) hook_error = std::move(err);
-            }
-        };
+    }
+
+    template<class... Args> void call_hook(const py::object &callback, const Args &...args)
+    {
+        py::gil_scoped_acquire gil;
+        if (!callback || callback.is_none()) return;
+        try {
+            callback(args...);
+        } catch (py::error_already_set &err) {
+            if (!hook_error) hook_error = std::move(err);
+        }
     }
 
     void raise_hook_error()
@@ -484,8 +419,8 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
         assets["scene.mjb"] = py::bytes(mjb);
         py::object model    = mujoco.attr("MjModel").attr("from_binary_path")("scene.mjb", assets);
         py::object data     = mujoco.attr("MjData")(model);
-        auto *am = reinterpret_cast<mjModel *>(model.attr("_address").cast<std::uintptr_t>());
-        auto *ad = reinterpret_cast<mjData *>(data.attr("_address").cast<std::uintptr_t>());
+        auto      *am = reinterpret_cast<mjModel *>(model.attr("_address").cast<std::uintptr_t>());
+        auto      *ad = reinterpret_cast<mjData *>(data.attr("_address").cast<std::uintptr_t>());
         // An .mjb drops the compiler signature, which save_model_xml's mj_copyBack checks.
         am->signature = m->signature;
         mj_copyData(ad, m, d);
@@ -533,31 +468,8 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
         state_edit_callback = py::object();
     }
 
-    std::shared_ptr<PyRobot> create_robot(
-      const std::string     &base_body,
-      const std::string     &tip_body,
-      const std::string     &prefix,
-      const PyToolFrameSpec *tool
-    );
-
-    std::shared_ptr<PyRobot> create_robot_from_chain(
-      const KDL::Chain               &chain,
-      const std::vector<std::string> &joint_names,
-      const std::string              &prefix,
-      const PyToolFrameSpec          *tool
-    );
-
-    std::shared_ptr<PyRobot> create_robot(
-      const ElementRef     &base_body,
-      const ElementRef     &tip_body,
-      const PyToolFrameRef *tool
-    );
-
-    std::shared_ptr<PyRobot> create_robot_from_chain(
-      const KDL::Chain              &chain,
-      const std::vector<ElementRef> &joints,
-      const PyToolFrameRef          *tool
-    );
+    // A robot set up by init(robot, env), one of the init_robot_* calls.
+    template<class Init> std::shared_ptr<PyRobot> create_robot(Init init);
 
     std::string resolve(const ElementRef &ref) const
     {
@@ -605,57 +517,20 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
         mj_kdl::update(&env);
     }
 
-    void add_trace_segment(
-      const std::array<double, 3> &a,
-      const std::array<double, 3> &b,
-      const std::array<float, 4>  *rgba
-    )
-    {
-        const KDL::Vector ka(a[0], a[1], a[2]);
-        const KDL::Vector kb(b[0], b[1], b[2]);
-        mj_kdl::add_trace_segment(&env, ka, kb, rgba ? rgba->data() : nullptr);
-    }
-
-    void add_overlay_arrow(
-      const std::array<double, 3> &from,
-      const std::array<double, 3> &dir,
-      double                       length,
-      const std::array<float, 4>  *rgba
-    )
-    {
-        const KDL::Vector kfrom(from[0], from[1], from[2]);
-        const KDL::Vector kdir(dir[0], dir[1], dir[2]);
-        mj_kdl::add_overlay_arrow(&env, kfrom, kdir, length, rgba ? rgba->data() : nullptr);
-    }
-
     // mujoco.MjvGeom exposes no address, so each one is made the way mujoco makes geoms.
     py::list overlay_geoms() const
     {
+        const auto nums = [](std::span<const float> values) {
+            py::array_t<mjtNum> out(static_cast<py::ssize_t>(values.size()));
+            std::ranges::copy(values, out.mutable_data());
+            return out;
+        };
         py::module_ mujoco = py::module_::import("mujoco");
         py::list    out;
         for (const mjvGeom &g : mj_kdl::overlay_geoms(&env)) {
             py::object geom = mujoco.attr("MjvGeom")();
             mujoco.attr("mjv_initGeom")(
-              geom,
-              g.type,
-              py::array_t<mjtNum>(
-                3, std::array<mjtNum, 3>{ g.size[0], g.size[1], g.size[2] }.data()
-              ),
-              py::array_t<mjtNum>(3, std::array<mjtNum, 3>{ g.pos[0], g.pos[1], g.pos[2] }.data()),
-              py::array_t<mjtNum>(
-                9,
-                std::array<mjtNum, 9>{ g.mat[0],
-                                       g.mat[1],
-                                       g.mat[2],
-                                       g.mat[3],
-                                       g.mat[4],
-                                       g.mat[5],
-                                       g.mat[6],
-                                       g.mat[7],
-                                       g.mat[8] }
-                  .data()
-              ),
-              py::array_t<float>(4, g.rgba)
+              geom, g.type, nums(g.size), nums(g.pos), nums(g.mat), py::array_t<float>(4, g.rgba)
             );
             out.append(geom);
         }
@@ -692,36 +567,27 @@ struct PyEnv : std::enable_shared_from_this<PyEnv>
         if (!s) throw std::runtime_error(s.error);
     }
 
-    py::object body_frame(const std::string &name)
+    py::object frame_of(
+      bool (*get)(mj_kdl::Env *, const char *, KDL::Frame *),
+      const char        *kind,
+      const std::string &name
+    )
     {
         ensure_open();
         KDL::Frame frame;
         bool       found = false;
         {
             py::gil_scoped_release nogil;
-            found = mj_kdl::get_body_frame(&env, name.c_str(), &frame);
+            found = get(&env, name.c_str(), &frame);
         }
-        if (!found) throw std::runtime_error("body not found");
-        return to_pykdl(frame);
-    }
-
-    py::object site_frame(const std::string &name)
-    {
-        ensure_open();
-        KDL::Frame frame;
-        bool       found = false;
-        {
-            py::gil_scoped_release nogil;
-            found = mj_kdl::get_site_frame(&env, name.c_str(), &frame);
-        }
-        if (!found) throw std::runtime_error("site not found");
+        if (!found) throw std::runtime_error(std::string(kind) + " not found");
         return to_pykdl(frame);
     }
 
     void set_body_pose(
-      const std::string           &name,
-      const std::array<double, 3> &pos,
-      const std::array<double, 4> *quat_xyzw
+      const std::string                          &name,
+      const std::array<double, 3>                &pos,
+      const std::optional<std::array<double, 4>> &quat_xyzw
     )
     {
         ensure_open();
@@ -750,12 +616,6 @@ struct PyRobot
         if (!robot.model || !robot.data || robot.n_joints <= 0) {
             throw std::runtime_error("robot is closed");
         }
-    }
-
-    std::vector<std::pair<double, double>> joint_limits() const
-    {
-        ensure_active();
-        return robot.joint_limits;
     }
 
     // PyKDL solvers keep a reference to their chain without keeping it alive, so no temporary.
@@ -796,109 +656,67 @@ struct PyRobot
     }
 };
 
-std::shared_ptr<PyRobot> PyEnv::create_robot(
-  const std::string     &base_body,
-  const std::string     &tip_body,
-  const std::string     &prefix,
-  const PyToolFrameSpec *tool
-)
+template<class Init> std::shared_ptr<PyRobot> PyEnv::create_robot(Init init)
 {
     ensure_open();
     auto out       = std::make_shared<PyRobot>();
     out->env_owner = py::cast(shared_from_this());
-    mj_kdl::ToolFrameSpec cpp_tool;
-    if (tool) cpp_tool = to_cpp(*tool);
     mj_kdl::Status s;
     {
         py::gil_scoped_release nogil;
-        s = mj_kdl::init_robot_from_mjcf(
-          &out->robot,
-          &env,
-          base_body.c_str(),
-          tip_body.c_str(),
-          prefix.c_str(),
-          tool ? &cpp_tool : nullptr
-        );
+        s = init(&out->robot, &env);
     }
     if (!s) throw std::runtime_error(s.error);
     return out;
 }
 
-std::shared_ptr<PyRobot> PyEnv::create_robot_from_chain(
-  const KDL::Chain               &chain,
-  const std::vector<std::string> &joint_names,
-  const std::string              &prefix,
-  const PyToolFrameSpec          *tool
-)
+// Property accessors: a field of an open robot, its port as a read-only array, and its setter.
+template<class Field> auto robot_field(Field field)
 {
-    ensure_open();
-    auto out       = std::make_shared<PyRobot>();
-    out->env_owner = py::cast(shared_from_this());
-    mj_kdl::ToolFrameSpec cpp_tool;
-    if (tool) cpp_tool = to_cpp(*tool);
-    mj_kdl::Status s;
-    {
-        py::gil_scoped_release nogil;
-        s = mj_kdl::init_robot_from_chain(
-          &out->robot, &env, chain, joint_names, prefix.c_str(), tool ? &cpp_tool : nullptr
-        );
-    }
-    if (!s) throw std::runtime_error(s.error);
-    return out;
+    return [field](const PyRobot &self) {
+        self.ensure_active();
+        return self.robot.*field;
+    };
 }
 
-std::shared_ptr<PyRobot> PyEnv::create_robot(
-  const ElementRef     &base_body,
-  const ElementRef     &tip_body,
-  const PyToolFrameRef *tool
-)
+auto get_port(std::vector<double> mj_kdl::RobotPorts::*port)
 {
-    ensure_open();
-    auto out       = std::make_shared<PyRobot>();
-    out->env_owner = py::cast(shared_from_this());
-    mj_kdl::ToolFrameRef cpp_tool;
-    if (tool) cpp_tool = to_cpp(*tool);
-    mj_kdl::Status s;
-    {
-        py::gil_scoped_release nogil;
-        s = mj_kdl::init_robot_from_mjcf(
-          &out->robot, &env, base_body, tip_body, tool ? &cpp_tool : nullptr
-        );
-    }
-    if (!s) throw std::runtime_error(s.error);
-    return out;
+    return [port](const PyRobot &self) {
+        self.ensure_active();
+        return read_only_array<double>(self.robot.*port);
+    };
 }
 
-std::shared_ptr<PyRobot> PyEnv::create_robot_from_chain(
-  const KDL::Chain              &chain,
-  const std::vector<ElementRef> &joints,
-  const PyToolFrameRef          *tool
-)
+auto set_port(std::vector<double> mj_kdl::RobotPorts::*port)
 {
-    ensure_open();
-    auto out       = std::make_shared<PyRobot>();
-    out->env_owner = py::cast(shared_from_this());
-    mj_kdl::ToolFrameRef cpp_tool;
-    if (tool) cpp_tool = to_cpp(*tool);
-    mj_kdl::Status s;
-    {
-        py::gil_scoped_release nogil;
-        s = mj_kdl::init_robot_from_chain(
-          &out->robot, &env, chain, joints, tool ? &cpp_tool : nullptr
-        );
-    }
-    if (!s) throw std::runtime_error(s.error);
-    return out;
+    return
+      [port](PyRobot &self, const std::vector<double> &values) { self.set_port(port, values); };
+}
+
+// Property accessors of a callback; None when unset.
+auto get_callback(py::object PyEnv::*callback)
+{
+    return [callback](const PyEnv &self) {
+        return self.*callback ? self.*callback : py::object(py::none());
+    };
+}
+
+auto set_callback(py::object PyEnv::*callback, const char *name)
+{
+    return [callback, name](PyEnv &self, const py::object &value) {
+        if (!value.is_none() && !PyCallable_Check(value.ptr()))
+            throw std::invalid_argument(std::string(name) + " must be callable or None");
+        self.*callback = value;
+    };
 }
 
 #ifdef MJ_KDL_PYTHON_VIEWER
 // The C++ viewer on an Env; while it is closed, pace() does nothing and the queries are False.
 // Calls drop the GIL: the window's thread never takes it, the Env's thread may wait on the window.
-struct PyViewer
+struct PyViewer : mj_kdl::Viewer
 {
-    mj_kdl::Viewer viewer;
-    py::object     owner; // the Python Env, which keeps the Env alive while the window is open
-    PyEnv         *env = nullptr;
+    py::object owner; // the Python Env, which keeps the Env alive while the window is open
+    PyEnv     *env = nullptr;
 
     void open(const std::shared_ptr<PyEnv> &target, const std::string &title)
     {
@@ -906,7 +724,7 @@ struct PyViewer
         mj_kdl::Status s;
         {
             py::gil_scoped_release nogil;
-            s = mj_kdl::open_viewer(&viewer, &target->env, title.c_str());
+            s = mj_kdl::open_viewer(this, &target->env, title.c_str());
         }
         if (!s) throw std::runtime_error(s.error);
         owner = py::cast(target);
@@ -917,7 +735,7 @@ struct PyViewer
     {
         {
             py::gil_scoped_release nogil;
-            mj_kdl::cleanup(&viewer);
+            mj_kdl::cleanup(this);
         }
         owner = py::object();
         env   = nullptr;
@@ -928,7 +746,7 @@ struct PyViewer
         if (!env) throw std::runtime_error("viewer is not open");
         env->ensure_open();
         py::gil_scoped_release nogil;
-        return mj_kdl::use_camera(&viewer, env->env.model, name.empty() ? nullptr : name.c_str());
+        return mj_kdl::use_camera(this, env->env.model, name.empty() ? nullptr : name.c_str());
     }
 };
 #endif
@@ -1160,23 +978,19 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_readwrite("kv", &mj_kdl::CtrlModeSpec::kv, "VELOCITY actuator gain [N m s/rad].");
 
-    py::class_<PyAttachTarget>(
+    py::class_<AttachTarget>(
       m,
       "AttachTarget",
       "Placement target in an accumulated scene spec. World is the default; other kinds use name."
     )
       .def(
-        py::init([](AttachKind kind, const std::string &name) {
-            PyAttachTarget out;
-            out.kind = kind;
-            out.name = name;
-            return out;
-        }),
+        py::init([](AttachKind kind, const std::string &name) { return AttachTarget{ kind, name }; }
+        ),
         py::arg("kind") = AttachKind::World,
         py::arg("name") = ""
       )
-      .def_readwrite("kind", &PyAttachTarget::kind, "Target kind: World, Body, Site, or Frame.")
-      .def_readwrite("name", &PyAttachTarget::name, "Element name; ignored for World targets.");
+      .def_readwrite("kind", &AttachTarget::kind, "Target kind: World, Body, Site, or Frame.")
+      .def_readwrite("name", &AttachTarget::name, "Element name; ignored for World targets.");
 
     py::class_<PyAttachmentSpec>(
       m, "AttachmentSpec", "MJCF attachment applied to a robot root or a prior attachment."
@@ -1376,40 +1190,43 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "ModelInstances, composed after objects and robots, in order."
       );
 
-    py::class_<PyForceTorqueSensorSpec>(
+    using mj_kdl::ForceTorqueSensorSpec;
+    using mj_kdl::ToolFrameRef;
+    using mj_kdl::ToolFrameSpec;
+    py::class_<ForceTorqueSensorSpec>(
       m, "ForceTorqueSensorSpec", "Logical FT sensor backed by MuJoCo force and torque sensors."
     )
       .def(py::init<>())
-      .def_readwrite("name", &PyForceTorqueSensorSpec::name, "Logical wrapper sensor name.")
+      .def_readwrite("name", &ForceTorqueSensorSpec::name, "Logical wrapper sensor name.")
       .def_readwrite(
         "force_sensor",
-        &PyForceTorqueSensorSpec::force_sensor,
+        &ForceTorqueSensorSpec::force_sensor,
         "MuJoCo force sensor name; defaults to '<name>_force'."
       )
       .def_readwrite(
         "torque_sensor",
-        &PyForceTorqueSensorSpec::torque_sensor,
+        &ForceTorqueSensorSpec::torque_sensor,
         "MuJoCo torque sensor name; defaults to '<name>_torque'."
       )
       .def_readwrite(
         "frame_site",
-        &PyForceTorqueSensorSpec::frame_site,
+        &ForceTorqueSensorSpec::frame_site,
         "Optional MuJoCo site that defines the sensor frame."
       );
 
-    py::class_<PyToolFrameSpec>(
+    py::class_<ToolFrameSpec>(
       m, "ToolFrameSpec", "Optional tool mass/TCP description for building the robot KDL chain."
     )
       .def(py::init<>())
       .def_readwrite(
-        "tool_body", &PyToolFrameSpec::tool_body, "Root body of tool subtree to lump into dynamics."
+        "tool_body", &ToolFrameSpec::tool_body, "Root body of tool subtree to lump into dynamics."
       )
       .def_readwrite(
-        "tcp_site", &PyToolFrameSpec::tcp_site, "MuJoCo site used as the terminal TCP frame."
+        "tcp_site", &ToolFrameSpec::tcp_site, "MuJoCo site used as the terminal TCP frame."
       )
       .def_readwrite(
         "ft_sensors",
-        &PyToolFrameSpec::ft_sensors,
+        &ToolFrameSpec::ft_sensors,
         "Logical force-torque sensors attached to this robot."
       );
 
@@ -1430,14 +1247,14 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
         "Optional Site ElementRef that defines the sensor frame."
       );
 
-    py::class_<PyToolFrameRef>(
+    py::class_<ToolFrameRef>(
       m, "ToolFrameRef", "ToolFrameSpec by element reference, so a tool may span instances."
     )
       .def(py::init<>())
-      .def_readwrite("tool_body", &PyToolFrameRef::tool_body, "Optional Body ElementRef.")
-      .def_readwrite("tcp_site", &PyToolFrameRef::tcp_site, "Optional Site ElementRef.")
+      .def_readwrite("tool_body", &ToolFrameRef::tool_body, "Optional Body ElementRef.")
+      .def_readwrite("tcp_site", &ToolFrameRef::tcp_site, "Optional Site ElementRef.")
       .def_readwrite(
-        "ft_sensors", &PyToolFrameRef::ft_sensors, "Logical force-torque sensors of the robot."
+        "ft_sensors", &ToolFrameRef::ft_sensors, "Logical force-torque sensors of the robot."
       );
 
     py::class_<mj_kdl::ResetOptions>(m, "ResetOptions")
@@ -1455,6 +1272,7 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def_readonly("options", &PyResetContext::options, "Reset options that triggered this reset.")
       .def_readonly("info", &PyResetContext::info, "Reset result (keyframe used, etc.).");
 
+    using Ports = mj_kdl::RobotPorts;
     py::class_<PyRobot, std::shared_ptr<PyRobot>>(
       m,
       "Robot",
@@ -1490,10 +1308,7 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_property(
         "ctrl_mode",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return self.robot.ctrl_mode;
-        },
+        robot_field(&mj_kdl::Robot::ctrl_mode),
         [](PyRobot &self, CtrlMode mode) {
             self.ensure_active();
             self.robot.ctrl_mode = mode;
@@ -1501,90 +1316,21 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_property(
         "paused",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return self.robot.paused;
-        },
+        robot_field(&mj_kdl::Robot::paused),
         [](PyRobot &self, bool paused) {
             self.ensure_active();
             self.robot.paused = paused;
         }
       )
-      .def_property_readonly(
-        "n_joints",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return self.robot.n_joints;
-        }
-      )
-      .def_property_readonly(
-        "joint_names",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return self.robot.joint_names;
-        }
-      )
-      .def_property_readonly("joint_limits", &PyRobot::joint_limits)
-      .def_property(
-        "jnt_pos_msr",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return read_only_array<double>(self.robot.jnt_pos_msr);
-        },
-        [](PyRobot &self, const std::vector<double> &values) {
-            self.set_port(&mj_kdl::RobotPorts::jnt_pos_msr, values);
-        }
-      )
-      .def_property(
-        "jnt_vel_msr",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return read_only_array<double>(self.robot.jnt_vel_msr);
-        },
-        [](PyRobot &self, const std::vector<double> &values) {
-            self.set_port(&mj_kdl::RobotPorts::jnt_vel_msr, values);
-        }
-      )
-      .def_property(
-        "jnt_trq_msr",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return read_only_array<double>(self.robot.jnt_trq_msr);
-        },
-        [](PyRobot &self, const std::vector<double> &values) {
-            self.set_port(&mj_kdl::RobotPorts::jnt_trq_msr, values);
-        }
-      )
-      .def_property(
-        "jnt_pos_cmd",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return read_only_array<double>(self.robot.jnt_pos_cmd);
-        },
-        [](PyRobot &self, const std::vector<double> &values) {
-            self.set_port(&mj_kdl::RobotPorts::jnt_pos_cmd, values);
-        }
-      )
-      .def_property(
-        "jnt_vel_cmd",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return read_only_array<double>(self.robot.jnt_vel_cmd);
-        },
-        [](PyRobot &self, const std::vector<double> &values) {
-            self.set_port(&mj_kdl::RobotPorts::jnt_vel_cmd, values);
-        }
-      )
-      .def_property(
-        "jnt_trq_cmd",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return read_only_array<double>(self.robot.jnt_trq_cmd);
-        },
-        [](PyRobot &self, const std::vector<double> &values) {
-            self.set_port(&mj_kdl::RobotPorts::jnt_trq_cmd, values);
-        }
-      )
+      .def_property_readonly("n_joints", robot_field(&mj_kdl::Robot::n_joints))
+      .def_property_readonly("joint_names", robot_field(&mj_kdl::Robot::joint_names))
+      .def_property_readonly("joint_limits", robot_field(&mj_kdl::Robot::joint_limits))
+      .def_property("jnt_pos_msr", get_port(&Ports::jnt_pos_msr), set_port(&Ports::jnt_pos_msr))
+      .def_property("jnt_vel_msr", get_port(&Ports::jnt_vel_msr), set_port(&Ports::jnt_vel_msr))
+      .def_property("jnt_trq_msr", get_port(&Ports::jnt_trq_msr), set_port(&Ports::jnt_trq_msr))
+      .def_property("jnt_pos_cmd", get_port(&Ports::jnt_pos_cmd), set_port(&Ports::jnt_pos_cmd))
+      .def_property("jnt_vel_cmd", get_port(&Ports::jnt_vel_cmd), set_port(&Ports::jnt_vel_cmd))
+      .def_property("jnt_trq_cmd", get_port(&Ports::jnt_trq_cmd), set_port(&Ports::jnt_trq_cmd))
       .def_property_readonly(
         "jnt_saturated",
         [](const PyRobot &self) {
@@ -1614,19 +1360,11 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_property_readonly(
         "has_tcp_frame",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return self.robot.has_tcp_frame;
-        },
+        robot_field(&mj_kdl::Robot::has_tcp_frame),
         "Whether an authored TCP site terminates the KDL chain."
       )
       .def_property_readonly(
-        "tcp_site",
-        [](const PyRobot &self) {
-            self.ensure_active();
-            return self.robot.tcp_site;
-        },
-        "Name of the TCP site, or empty if none."
+        "tcp_site", robot_field(&mj_kdl::Robot::tcp_site), "Name of the TCP site, or empty if none."
       )
       .def(
         "joint_force_limits",
@@ -1676,15 +1414,17 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def(
         "create_robot",
         [](
-          const std::shared_ptr<PyEnv> &self,
-          const std::string            &base_body,
-          const std::string            &tip_body,
-          const std::string            &prefix,
-          const py::object             &tool
+          PyEnv               &self,
+          const std::string   &base_body,
+          const std::string   &tip_body,
+          const std::string   &prefix,
+          const ToolFrameSpec *tool
         ) {
-            if (tool.is_none()) return self->create_robot(base_body, tip_body, prefix, nullptr);
-            auto cpp_tool = tool.cast<PyToolFrameSpec>();
-            return self->create_robot(base_body, tip_body, prefix, &cpp_tool);
+            return self.create_robot([&](mj_kdl::Robot *r, mj_kdl::Env *env) {
+                return mj_kdl::init_robot_from_mjcf(
+                  r, env, base_body.c_str(), tip_body.c_str(), prefix.c_str(), tool
+                );
+            });
         },
         py::arg("base_body"),
         py::arg("tip_body"),
@@ -1696,17 +1436,18 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def(
         "create_robot_from_chain",
         [](
-          const std::shared_ptr<PyEnv>   &self,
+          PyEnv                          &self,
           const py::object               &chain,
           const std::vector<std::string> &joint_names,
           const std::string              &prefix,
-          const py::object               &tool
+          const ToolFrameSpec            *tool
         ) {
             const auto cpp_chain = chain.cast<KDL::Chain>();
-            if (tool.is_none())
-                return self->create_robot_from_chain(cpp_chain, joint_names, prefix, nullptr);
-            auto cpp_tool = tool.cast<PyToolFrameSpec>();
-            return self->create_robot_from_chain(cpp_chain, joint_names, prefix, &cpp_tool);
+            return self.create_robot([&](mj_kdl::Robot *r, mj_kdl::Env *env) {
+                return mj_kdl::init_robot_from_chain(
+                  r, env, cpp_chain, joint_names, prefix.c_str(), tool
+                );
+            });
         },
         py::arg("chain"),
         py::arg("joint_names"),
@@ -1719,11 +1460,15 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def(
         "create_robot_by_ref",
         [](
-          const std::shared_ptr<PyEnv> &self,
-          const ElementRef             &base_body,
-          const ElementRef             &tip_body,
-          const PyToolFrameRef         *tool
-        ) { return self->create_robot(base_body, tip_body, tool); },
+          PyEnv              &self,
+          const ElementRef   &base_body,
+          const ElementRef   &tip_body,
+          const ToolFrameRef *tool
+        ) {
+            return self.create_robot([&](mj_kdl::Robot *r, mj_kdl::Env *env) {
+                return mj_kdl::init_robot_from_mjcf(r, env, base_body, tip_body, tool);
+            });
+        },
         py::arg("base_body"),
         py::arg("tip_body"),
         py::arg("tool") = py::none(),
@@ -1732,11 +1477,16 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def(
         "create_robot_from_chain_by_ref",
         [](
-          const std::shared_ptr<PyEnv>  &self,
+          PyEnv                         &self,
           const py::object              &chain,
           const std::vector<ElementRef> &joints,
-          const PyToolFrameRef          *tool
-        ) { return self->create_robot_from_chain(chain.cast<KDL::Chain>(), joints, tool); },
+          const ToolFrameRef            *tool
+        ) {
+            const auto cpp_chain = chain.cast<KDL::Chain>();
+            return self.create_robot([&](mj_kdl::Robot *r, mj_kdl::Env *env) {
+                return mj_kdl::init_robot_from_chain(r, env, cpp_chain, joints, tool);
+            });
+        },
         py::arg("chain"),
         py::arg("joints"),
         py::arg("tool") = py::none(),
@@ -1766,17 +1516,17 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def(
         "add_trace_segment",
         [](
-          PyEnv                       &self,
-          const std::array<double, 3> &a,
-          const std::array<double, 3> &b,
-          const py::object            &rgba
+          PyEnv                                     &self,
+          const std::array<double, 3>               &a,
+          const std::array<double, 3>               &b,
+          const std::optional<std::array<float, 4>> &rgba
         ) {
-            if (rgba.is_none()) {
-                self.add_trace_segment(a, b, nullptr);
-                return;
-            }
-            auto color = rgba.cast<std::array<float, 4>>();
-            self.add_trace_segment(a, b, &color);
+            mj_kdl::add_trace_segment(
+              &self.env,
+              KDL::Vector(a[0], a[1], a[2]),
+              KDL::Vector(b[0], b[1], b[2]),
+              rgba ? rgba->data() : nullptr
+            );
         },
         py::arg("a"),
         py::arg("b"),
@@ -1786,18 +1536,19 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def(
         "add_overlay_arrow",
         [](
-          PyEnv                       &self,
-          const std::array<double, 3> &from,
-          const std::array<double, 3> &dir,
-          double                       length,
-          const py::object            &rgba
+          PyEnv                                     &self,
+          const std::array<double, 3>               &from,
+          const std::array<double, 3>               &dir,
+          double                                     length,
+          const std::optional<std::array<float, 4>> &rgba
         ) {
-            if (rgba.is_none()) {
-                self.add_overlay_arrow(from, dir, length, nullptr);
-                return;
-            }
-            auto color = rgba.cast<std::array<float, 4>>();
-            self.add_overlay_arrow(from, dir, length, &color);
+            mj_kdl::add_overlay_arrow(
+              &self.env,
+              KDL::Vector(from[0], from[1], from[2]),
+              KDL::Vector(dir[0], dir[1], dir[2]),
+              length,
+              rgba ? rgba->data() : nullptr
+            );
         },
         py::arg("from_"),
         py::arg("dir"),
@@ -1824,11 +1575,7 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def(
         "reset",
-        [](PyEnv &self, const py::object &options) {
-            std::optional<mj_kdl::ResetOptions> cpp_options;
-            if (!options.is_none()) cpp_options = options.cast<mj_kdl::ResetOptions>();
-            return self.reset(cpp_options ? &*cpp_options : nullptr);
-        },
+        &PyEnv::reset,
         py::arg("options") = py::none(),
         "Reset MuJoCo state, re-seed every robot, then call on_reset; what it moves is read back."
       )
@@ -1855,56 +1602,37 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_property(
         "on_reset",
-        [](const PyEnv &self) {
-            return self.reset_callback ? self.reset_callback : py::object(py::none());
-        },
-        [](PyEnv &self, const py::object &cb) {
-            if (!cb.is_none() && !PyCallable_Check(cb.ptr())) {
-                throw std::invalid_argument("on_reset must be callable or None");
-            }
-            self.reset_callback = cb;
-        },
+        get_callback(&PyEnv::reset_callback),
+        set_callback(&PyEnv::reset_callback, "on_reset"),
         "Callable invoked by reset() after every robot is re-seeded; what it moves is read back. "
         "Receives a ResetContext; an exception it raises comes out of reset(), poll() or step()."
       )
       .def_property(
         "on_state_edit",
-        [](const PyEnv &self) {
-            return self.state_edit_callback ? self.state_edit_callback : py::object(py::none());
-        },
-        [](PyEnv &self, const py::object &cb) {
-            if (!cb.is_none() && !PyCallable_Check(cb.ptr())) {
-                throw std::invalid_argument("on_state_edit must be callable or None");
-            }
-            self.state_edit_callback = cb;
-        },
+        get_callback(&PyEnv::state_edit_callback),
+        set_callback(&PyEnv::state_edit_callback, "on_state_edit"),
         "Callable without arguments, invoked when a user loads a frame of the viewer's history or "
         "edits its State panel; an exception it raises comes out of poll() or step()."
       )
       .def(
         "body_frame",
-        &PyEnv::body_frame,
+        [](PyEnv &self, const std::string &name) {
+            return self.frame_of(&mj_kdl::get_body_frame, "body", name);
+        },
         py::arg("name"),
         "Return a body world pose as PyKDL.Frame."
       )
       .def(
         "site_frame",
-        &PyEnv::site_frame,
+        [](PyEnv &self, const std::string &name) {
+            return self.frame_of(&mj_kdl::get_site_frame, "site", name);
+        },
         py::arg("name"),
         "Return a site world pose as PyKDL.Frame."
       )
       .def(
         "set_body_pose",
-        [](
-          PyEnv                       &self,
-          const std::string           &name,
-          const std::array<double, 3> &pos,
-          const py::object            &quat
-        ) {
-            if (quat.is_none()) return self.set_body_pose(name, pos, nullptr);
-            auto q = quat.cast<std::array<double, 4>>();
-            return self.set_body_pose(name, pos, &q);
-        },
+        &PyEnv::set_body_pose,
         py::arg("name"),
         py::arg("pos"),
         py::arg("quat") = py::none(),
@@ -1949,28 +1677,26 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       .def("__exit__", [](PyViewer &self, const py::args &) { self.close(); })
       .def(
         "is_running",
-        [](const PyViewer &self) { return mj_kdl::is_running(&self.viewer); },
+        [](const PyViewer &self) { return mj_kdl::is_running(&self); },
         "True while the window is open."
       )
       .def(
         "pace",
         [](PyViewer &self) {
             py::gil_scoped_release nogil;
-            mj_kdl::pace_realtime(&self.viewer);
+            mj_kdl::pace_realtime(&self);
         },
         "Sleep out one timestep at the viewer's real-time factor; nothing while it is closed."
       )
       .def(
         "key_pressed",
-        [](const PyViewer &self, int key) { return mj_kdl::key_pressed(&self.viewer, key); },
+        [](const PyViewer &self, int key) { return mj_kdl::key_pressed(&self, key); },
         py::arg("key"),
         "True while the key (an ImGuiKey code, as in imgui.h) is held in the window."
       )
       .def(
         "capture_key",
-        [](PyViewer &self, int key, bool capture) {
-            mj_kdl::capture_key(&self.viewer, key, capture);
-        },
+        [](PyViewer &self, int key, bool capture) { mj_kdl::capture_key(&self, key, capture); },
         py::arg("key"),
         py::arg("capture") = true,
         "Claim an ImGuiKey code so the viewer's own bindings leave it alone; False gives it back."
@@ -1989,7 +1715,7 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
           double                       azimuth,
           double                       elevation,
           const std::array<double, 3> &lookat
-        ) { mj_kdl::set_free_camera(&self.viewer, distance, azimuth, elevation, lookat); },
+        ) { mj_kdl::set_free_camera(&self, distance, azimuth, elevation, lookat); },
         py::arg("distance"),
         py::arg("azimuth"),
         py::arg("elevation"),
@@ -1998,110 +1724,69 @@ PYBIND11_MODULE(_mj_kdl_wrapper, m)
       )
       .def_property(
         "realtime_factor",
-        [](const PyViewer &self) { return self.viewer.realtime_factor; },
+        [](const PyViewer &self) { return self.realtime_factor; },
         [](PyViewer &self, double value) {
             if (value < 0.0) throw std::invalid_argument("realtime_factor must be >= 0");
-            self.viewer.realtime_factor = value;
+            self.realtime_factor = value;
         },
         "pace()'s speed: 1.0 real time, 0.5 half speed, 0.0 uncapped; the window's slider sets it."
       )
-      .def_property(
+      .def_readwrite(
         "paused",
-        [](const PyViewer &self) { return self.viewer.paused; },
-        [](PyViewer &self, bool value) { self.viewer.paused = value; },
+        &PyViewer::paused,
         "Set before open() to open paused; while open, env.step() keeps it equal to the window's "
         "pause."
       )
-      .def_property_readonly(
-        "fps", [](const PyViewer &self) { return self.viewer.fps; }, "The window's frame rate."
-      )
+      .def_readonly("fps", &PyViewer::fps, "The window's frame rate.")
       // Read by open(); later changes reach the next window.
-      .def_property(
-        "window_width",
-        [](const PyViewer &self) { return self.viewer.window_width; },
-        [](PyViewer &self, int v) { self.viewer.window_width = v; }
-      )
-      .def_property(
-        "window_height",
-        [](const PyViewer &self) { return self.viewer.window_height; },
-        [](PyViewer &self, int v) { self.viewer.window_height = v; }
-      )
-      .def_property(
+      .def_readwrite("window_width", &PyViewer::window_width)
+      .def_readwrite("window_height", &PyViewer::window_height)
+      .def_readwrite(
         "min_panel_width",
-        [](const PyViewer &self) { return self.viewer.min_panel_width; },
-        [](PyViewer &self, float v) { self.viewer.min_panel_width = v; },
+        &PyViewer::min_panel_width,
         "Narrowest a side panel may be dragged, in font heights."
       )
-      .def_property(
-        "theme",
-        [](const PyViewer &self) { return self.viewer.theme; },
-        [](PyViewer &self, mj_kdl::ViewerTheme v) { self.viewer.theme = v; },
-        "Theme unless the settings file names another."
+      .def_readwrite("theme", &PyViewer::theme, "Theme unless the settings file names another.")
+      .def_readwrite(
+        "ini_path", &PyViewer::ini_path, "Layout and theme file; empty uses Studio's ~/.mujoco.ini."
       )
-      .def_property(
-        "ini_path",
-        [](const PyViewer &self) { return self.viewer.ini_path; },
-        [](PyViewer &self, const std::string &v) { self.viewer.ini_path = v; },
-        "Layout and theme file; empty uses Studio's ~/.mujoco.ini."
-      )
-      .def_property(
-        "record_path",
-        [](const PyViewer &self) { return self.viewer.record_path; },
-        [](PyViewer &self, const std::string &v) { self.viewer.record_path = v; },
-        "The Recording panel's starting file."
-      )
-      .def_property(
+      .def_readwrite("record_path", &PyViewer::record_path, "The Recording panel's starting file.")
+      .def_readwrite(
         "record_resolution",
-        [](const PyViewer &self) { return self.viewer.record_resolution; },
-        [](PyViewer &self, mj_kdl::VideoResolution v) { self.viewer.record_resolution = v; },
+        &PyViewer::record_resolution,
         "The Recording panel's starting resolution."
       )
-      .def_property(
-        "record_fps",
-        [](const PyViewer &self) { return self.viewer.record_fps; },
-        [](PyViewer &self, int v) { self.viewer.record_fps = v; },
-        "The Recording panel's starting frame rate."
+      .def_readwrite(
+        "record_fps", &PyViewer::record_fps, "The Recording panel's starting frame rate."
       )
-      .def_property(
+      .def_readwrite(
         "framing_frames",
-        [](const PyViewer &self) { return self.viewer.framing_frames; },
-        [](PyViewer &self, int v) { self.viewer.framing_frames = v; },
+        &PyViewer::framing_frames,
         "Frames the start camera is re-fitted while the layout settles."
       )
-      .def_property(
+      .def_readwrite(
         "speed_window",
-        [](const PyViewer &self) { return self.viewer.speed_window; },
-        [](PyViewer &self, double v) { self.viewer.speed_window = v; },
+        &PyViewer::speed_window,
         "The measured speed is sim time over this much wall time [s]."
       )
-      .def_property(
-        "plugin_max_geoms",
-        [](const PyViewer &self) { return self.viewer.plugin_max_geoms; },
-        [](PyViewer &self, int v) { self.viewer.plugin_max_geoms = v; },
-        "Geoms Studio's ScenePlugins may add per frame."
-      )
-      .def_property(
+      .def_readwrite(
         "joint_limit_margin",
-        [](const PyViewer &self) { return self.viewer.joint_limit_margin; },
-        [](PyViewer &self, double v) { self.viewer.joint_limit_margin = v; },
+        &PyViewer::joint_limit_margin,
         "Part of a joint's range counted as near a limit (0..0.5)."
       )
-      .def_property(
+      .def_readwrite(
         "joint_limit_highlight",
-        [](const PyViewer &self) { return self.viewer.joint_limit_highlight; },
-        [](PyViewer &self, bool v) { self.viewer.joint_limit_highlight = v; },
+        &PyViewer::joint_limit_highlight,
         "Red sphere on a joint near a limit (window only, never recorded)."
       )
-      .def_property(
+      .def_readwrite(
         "manipulability_ellipsoid",
-        [](const PyViewer &self) { return self.viewer.manipulability_ellipsoid; },
-        [](PyViewer &self, bool v) { self.viewer.manipulability_ellipsoid = v; },
+        &PyViewer::manipulability_ellipsoid,
         "TCP velocity ellipsoid per robot (window only, never recorded)."
       )
-      .def_property(
+      .def_readwrite(
         "manipulability_scale",
-        [](const PyViewer &self) { return self.viewer.manipulability_scale; },
-        [](PyViewer &self, double v) { self.viewer.manipulability_scale = v; },
+        &PyViewer::manipulability_scale,
         "Drawn size of 1 m/s per rad/s of joint speed [m]."
       );
 #endif

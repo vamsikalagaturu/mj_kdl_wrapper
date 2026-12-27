@@ -506,8 +506,6 @@ class Viewer:
     """Frames the start camera is re-fitted while the layout settles."""
     speed_window: float
     """The measured speed is sim time over this much wall time [s]."""
-    plugin_max_geoms: int
-    """Geoms Studio's ScenePlugins may add per frame."""
     joint_limit_margin: float
     """Part of a joint's range counted as near a limit (0..0.5)."""
     joint_limit_highlight: bool

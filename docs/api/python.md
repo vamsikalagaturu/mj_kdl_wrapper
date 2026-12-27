@@ -567,7 +567,6 @@ elevation, lookat)` mirror the C++ calls. `key_pressed(key)` and `capture_key(ke
 capture=True)` take `ImGuiKey` integer codes as in `imgui.h`, as in C++. Every setting of the
 C++ `Viewer` is a property of the same name, set before `open()`: `paused`, `window_width`,
 `window_height`, `min_panel_width`, `theme` (`mjk.ViewerTheme`), `ini_path`, `record_path`,
-`record_resolution`, `record_fps`, `framing_frames`, `speed_window`, `plugin_max_geoms`,
+`record_resolution`, `record_fps`, `framing_frames`, `speed_window`,
 `joint_limit_margin`, `joint_limit_highlight`, `manipulability_ellipsoid` and
-`manipulability_scale`;
-the C++ guide's Viewer Controls lists their defaults.
+`manipulability_scale`; the C++ guide's Viewer Controls lists their defaults.
