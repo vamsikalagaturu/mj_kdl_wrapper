@@ -39,9 +39,9 @@ class MjcfPickTest : public testing::Test
         rs.path = arm_mjcf;
         rs.attachments.push_back(ex::gripper_attachment(grp_mjcf));
         mj_kdl::SceneSpec sc;
-        sc.timestep   = 0.002;
-        sc.add_floor  = true;
-        sc.add_skybox = false;
+        sc.timestep  = 0.001;
+        sc.gravity  = {0.0, 0.0, -9.81};
+        sc.use_stage = true;
         sc.robots.push_back(rs);
         sc.objects.push_back(ex::cube_object(ex::kPickXY[0], ex::kPickXY[1], 0.0));
 
@@ -105,6 +105,7 @@ TEST_F(MjcfPickTest, CubeLifted)
     bool restart = false;
     ASSERT_TRUE(ex::run_phases(
       env_,
+      {},
       { { &s_, fingers } },
       phases,
       restart,
@@ -112,10 +113,4 @@ TEST_F(MjcfPickTest, CubeLifted)
     ));
     mj_kdl::update(&env_);
     EXPECT_GT(cube->pose.p.z(), 0.28) << "cube was not lifted (measured 0.312 m)";
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

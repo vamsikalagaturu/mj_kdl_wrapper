@@ -1,3 +1,5 @@
-# MuJoCo and the Mesa driver are not built with TSan, so their own threads look racy to it.
-race:libmujoco.so
+# MuJoCo and the Mesa drivers are not built with TSan, so their own threads look racy to it.
+race:libmujoco
 race:libgallium
+race:libvulkan
+race:libLLVM

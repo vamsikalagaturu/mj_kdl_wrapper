@@ -35,9 +35,9 @@ class MjcfPosCtrlTest : public testing::Test
         mj_kdl::RobotSpec rs;
         rs.path = arm;
         mj_kdl::SceneSpec sc;
-        sc.timestep   = 0.002;
-        sc.add_floor  = true;
-        sc.add_skybox = false;
+        sc.timestep  = 0.001;
+        sc.gravity  = {0.0, 0.0, -9.81};
+        sc.use_stage = true;
         sc.robots.push_back(rs);
         ASSERT_TRUE(mj_kdl::init_env(&env_, &sc));
         ASSERT_TRUE(mj_kdl::init_robot_from_mjcf(&s_, &env_, "base_link", "bracelet_link"));
@@ -62,7 +62,7 @@ TEST_F(MjcfPosCtrlTest, TrajectoryTracking)
     const double t_start = env_.data->time;
     while (env_.data->time < t_start + kMotionDuration + kSettleTime) {
         mj_kdl::update(&env_);
-        const double alpha = ex::clamp01((env_.data->time - t_start) / kMotionDuration);
+        const double alpha = std::clamp((env_.data->time - t_start) / kMotionDuration, 0.0, 1.0);
         for (int i = 0; i < 7; ++i)
             s_.jnt_pos_cmd[i] = ex::kHomePose[i] + alpha * (kTargetPose[i] - ex::kHomePose[i]);
         mj_kdl::step(&env_);
@@ -90,10 +90,4 @@ TEST_F(MjcfPosCtrlTest, ClampCtrlrange)
         EXPECT_EQ(env_.data->ctrl[a], env_.model->actuator_ctrlrange[2 * a + 1]) << "joint " << i;
     }
     EXPECT_EQ(limited, 3) << "Gen3 joints 2, 4 and 6 have a ctrlrange";
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

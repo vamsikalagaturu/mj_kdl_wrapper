@@ -33,9 +33,9 @@ TEST(MjcfVelCtrlTest, ConvergesInVelocityMode)
     rs.path  = arm;
     rs.modes = { { .mode = mj_kdl::CtrlMode::VELOCITY, .joints = {}, .kv = kVelGain } };
     mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = true;
-    sc.add_skybox = false;
+    sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
+    sc.use_stage = true;
     sc.robots.push_back(rs);
 
     mj_kdl::Env   env;
@@ -52,17 +52,11 @@ TEST(MjcfVelCtrlTest, ConvergesInVelocityMode)
         for (int i = 0; i < 7; ++i) {
             const double err     = kTargetPose[i] - robot.jnt_pos_msr[i];
             max_err              = std::max(max_err, std::abs(err));
-            robot.jnt_vel_cmd[i] = ex::clamp_abs(kKv * err, kMaxVel);
+            robot.jnt_vel_cmd[i] = std::clamp(kKv * err, -kMaxVel, kMaxVel);
         }
         if (max_err < kTol) break;
         mj_kdl::step(&env);
     }
     EXPECT_LT(max_err, kTol);
     EXPECT_LT(env.data->time, 2.5) << "measured 1.93 s";
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

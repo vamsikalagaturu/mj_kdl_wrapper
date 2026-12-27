@@ -37,9 +37,9 @@ class MjcfTrqCtrlTest : public testing::Test
         rs.path = arm_mjcf;
         rs.attachments.push_back(ex::gripper_attachment(grp_mjcf));
         mj_kdl::SceneSpec sc;
-        sc.timestep   = 0.002;
-        sc.add_floor  = true;
-        sc.add_skybox = false;
+        sc.timestep  = 0.001;
+        sc.gravity  = {0.0, 0.0, -9.81};
+        sc.use_stage = true;
         sc.robots.push_back(rs);
 
         ASSERT_TRUE(mj_kdl::init_env(&env_, &sc));
@@ -112,10 +112,4 @@ TEST_F(MjcfTrqCtrlTest, TrqMsrReadsQfrcActuator)
         EXPECT_NEAR(actuator, 1.0 + i, 1e-9) << "the motor delivers the command";
         EXPECT_NE(actuator, env_.data->qfrc_bias[dof(s_, i)]);
     }
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

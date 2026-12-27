@@ -12,6 +12,8 @@
 #include <kdl/chaindynparam.hpp>
 #include <kdl/chainfksolverpos_recursive.hpp>
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -25,9 +27,9 @@ static constexpr double kSurfaceZ = 0.7;
 static mj_kdl::SceneSpec empty_scene()
 {
     mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = false;
-    sc.add_skybox = false;
+    sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
+    sc.use_stage = false;
     return sc;
 }
 
@@ -75,10 +77,11 @@ TEST(SceneObjectTransform, PathBackedObjectAppliesQuat)
     mj_kdl::SceneSpec   spec   = empty_scene();
     mj_kdl::SceneObject turned = table(table_mjcf, "turned", "");
     // extrinsic XYZ euler (30, 40, 50) deg
-    const double q[4] = {
-        0.08080468869083995, 0.40219849353410964, 0.30337177447125957, 0.860042173697679
-    };
-    std::copy(q, q + 4, turned.quat);
+    std::ranges::copy(
+      std::array{
+        0.08080468869083995, 0.40219849353410964, 0.30337177447125957, 0.860042173697679 },
+      turned.quat
+    );
     spec.objects.push_back(turned);
 
     mj_kdl::Env env;
@@ -141,7 +144,7 @@ class TableSceneTest : public testing::Test
         mj_kdl::SceneObject top = table(table_mjcf, "table", "");
         top.pos[2]              = kSurfaceZ;
         spec_                   = empty_scene();
-        spec_.add_floor         = true;
+        spec_.use_stage         = true;
         spec_.objects           = {
             top,
             make_object("red_cube", box, 0.35, 0.10, 0.03, red),
@@ -161,7 +164,7 @@ class TableSceneTest : public testing::Test
         EXPECT_NEAR(world_T_table_top.p.z(), kSurfaceZ, 1e-9);
 
         ASSERT_TRUE(mj_kdl::init_robot_from_mjcf(&s_, &env_, "base_link", "bracelet_link"));
-        dyn_ = std::make_unique<KDL::ChainDynParam>(s_.chain, KDL::Vector(0, 0, spec_.gravity_z));
+        dyn_ = std::make_unique<KDL::ChainDynParam>(s_.chain, KDL::Vector(spec_.gravity[0], spec_.gravity[1], spec_.gravity[2]));
         mj_kdl::set_joint_pos(&s_, q_home_);
     }
 };
@@ -229,10 +232,4 @@ TEST_F(TableSceneTest, EnvAddRemoveReinitsRobot)
     EXPECT_EQ(red->qpos_adr, env_.model->jnt_qposadr[env_.model->body_jntadr[red_bid]]);
     mj_kdl::update(&env_);
     EXPECT_GT(red->seq, 0u);
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

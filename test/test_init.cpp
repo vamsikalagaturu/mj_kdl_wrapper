@@ -1,8 +1,8 @@
 /* test_init.cpp
  * Env and Robot lifecycle on the Kinova GEN3: init, reset (hook, ports, options), cleanup, an
  * adopted model pair, a chain adopted from outside, two Envs side by side, what a failure says,
- * required spec fields, the floor height, offscreen rendering and the recorder's output path.
- * Tests that need the bundled Gen3 self-skip without it. */
+ * required spec fields, ellipsoid and mesh objects and the floor height. Tests that need the
+ * bundled Gen3 self-skip without it. */
 
 #include "mj_kdl_wrapper/mj_kdl_wrapper.hpp"
 #include "common.hpp"
@@ -10,7 +10,6 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -18,14 +17,18 @@
 namespace ex = mj_kdl_examples;
 namespace fs = std::filesystem;
 
+namespace mj_kdl {
+void state_edited(Env *env); // what the viewer calls; not in the header
+}
+
 static std::string gen3_path() { return ex::find_asset("kinova_gen3/gen3.xml"); }
 
 static mj_kdl::SceneSpec arm_scene(const std::string &mjcf, const std::string &prefix = "")
 {
     mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = true;
-    sc.add_skybox = false;
+    sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
+    sc.use_stage = true;
     mj_kdl::RobotSpec r;
     r.path   = mjcf;
     r.prefix = prefix;
@@ -75,6 +78,11 @@ class InitTest : public testing::Test
         return -1;
     }
 };
+
+TEST(Version, LibraryMatchesTheHeaders)
+{
+    EXPECT_EQ(mj_kdl::version_number(), MJ_KDL_VERSION_HEADER);
+}
 
 TEST_F(InitTest, BasicDOF)
 {
@@ -130,26 +138,13 @@ TEST_F(InitTest, ResetOptionsPickTheKeyframeOrTheModelDefault)
     }
 }
 
-TEST_F(InitTest, ResetSyncsCmdPorts)
-{
-    for (int i = 0; i < s.n_joints; ++i) {
-        s.jnt_pos_cmd[i] = 99.0;
-        s.jnt_trq_cmd[i] = 42.0;
-    }
-
-    mj_kdl::reset(&env_);
-
-    for (int i = 0; i < s.n_joints; ++i) {
-        EXPECT_DOUBLE_EQ(s.jnt_pos_cmd[i], qpos(i));
-        EXPECT_DOUBLE_EQ(s.jnt_trq_cmd[i], 0.0);
-    }
-}
-
 TEST_F(InitTest, ResetRestoresEveryPort)
 {
+    ASSERT_FALSE(env_.on_reset) << "the ports are re-seeded without a hook too";
     for (int i = 0; i < s.n_joints; ++i) {
         s.jnt_pos_msr[i]   = 7.0;
         s.jnt_vel_msr[i]   = 7.0;
+        s.jnt_pos_cmd[i]   = 99.0;
         s.jnt_vel_cmd[i]   = 3.0;
         s.jnt_trq_cmd[i]   = 3.0;
         s.jnt_saturated[i] = 1;
@@ -165,24 +160,6 @@ TEST_F(InitTest, ResetRestoresEveryPort)
         EXPECT_EQ(s.jnt_trq_cmd[i], 0.0);
         EXPECT_EQ(s.jnt_saturated[i], 0);
     }
-}
-
-TEST_F(InitTest, ResetInvokesOnResetCallback)
-{
-    int call_count = 0;
-    env_.on_reset  = [&](mj_kdl::ResetContext *) { ++call_count; };
-    mj_kdl::reset(&env_);
-
-    EXPECT_EQ(call_count, 1) << "on_reset was not called by reset()";
-}
-
-TEST_F(InitTest, ResetWithoutAHookStillReseedsTheRobot)
-{
-    ASSERT_FALSE(env_.on_reset);
-    s.jnt_pos_cmd[0]             = 99.0;
-    const mj_kdl::ResetInfo info = mj_kdl::reset(&env_);
-    EXPECT_TRUE(info.used_keyframe);
-    EXPECT_DOUBLE_EQ(s.jnt_pos_cmd[0], qpos(0));
 }
 
 TEST_F(InitTest, EnvResetInvokesHookAndSyncsRobot)
@@ -212,6 +189,66 @@ TEST_F(InitTest, EnvResetInvokesHookAndSyncsRobot)
         EXPECT_DOUBLE_EQ(s.jnt_trq_cmd[i], 0.0);
         EXPECT_DOUBLE_EQ(env_.data->qfrc_applied[dof(i)], 0.0);
     }
+}
+
+TEST_F(InitTest, PollHoldsATickAndTheNextStepTakesItsAnswer)
+{
+    bool              pause = true;
+    int               polls = 0;
+    std::vector<int>  steps; // what on_step was told, in order
+    mj_kdl::EnvHooks &hooks = env_.hooks[&steps];
+    hooks.on_poll           = [&](mj_kdl::Env *, bool *run) {
+        ++polls;
+        if (pause) *run = false;
+        return true;
+    };
+    hooks.on_step   = [&](mj_kdl::Env *, bool integrate) { steps.push_back(integrate); };
+    const double t0 = env_.data->time;
+
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Paused);
+    // The pause ends before step(): this tick was not computed, so it must not integrate.
+    pause = false;
+    EXPECT_TRUE(mj_kdl::step(&env_));
+    EXPECT_DOUBLE_EQ(env_.data->time, t0);
+    EXPECT_EQ(polls, 1);
+
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Run);
+    pause = true;
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Run) << "a Run handed out stands";
+    EXPECT_EQ(polls, 2);
+    EXPECT_TRUE(mj_kdl::step(&env_));
+    EXPECT_GT(env_.data->time, t0);
+
+    const double t1 = env_.data->time;
+    EXPECT_TRUE(mj_kdl::step(&env_)) << "without a poll() step() polls itself";
+    EXPECT_DOUBLE_EQ(env_.data->time, t1);
+    EXPECT_EQ(polls, 3);
+    EXPECT_EQ(steps, (std::vector<int>{ 0, 1, 0 }));
+
+    pause    = false;
+    s.paused = true;
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Paused) << "every robot is paused";
+
+    hooks.on_poll = [](mj_kdl::Env *, bool *) { return false; };
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Stopped);
+    EXPECT_FALSE(mj_kdl::step(&env_));
+}
+
+TEST_F(InitTest, StateEditReadsBackThenCallsTheHook)
+{
+    int calls          = 0;
+    env_.on_state_edit = [&](mj_kdl::Env *env) {
+        ++calls;
+        EXPECT_DOUBLE_EQ(s.jnt_pos_msr[0], 0.25);
+        EXPECT_FALSE(mj_kdl::scene_add_object(env, small_cube())) << "a rebuild under the hook";
+    };
+    env_.hooks[&calls].on_poll = [&](mj_kdl::Env *env, bool *) {
+        env->data->qpos[env->model->jnt_qposadr[joint(0)]] = 0.25;
+        mj_kdl::state_edited(env);
+        return true;
+    };
+    EXPECT_EQ(mj_kdl::poll(&env_), mj_kdl::RunState::Run);
+    EXPECT_EQ(calls, 1);
 }
 
 TEST_F(InitTest, ResetKeepsARequestedControlMode)
@@ -278,7 +315,7 @@ TEST(TwoEnvs, StepIndependently)
     if (!fs::exists(mjcf)) GTEST_SKIP() << mjcf << " not found";
 
     mj_kdl::SceneSpec sc = arm_scene(mjcf);
-    sc.add_floor         = false;
+    sc.use_stage         = false;
 
     mj_kdl::Env   a, b;
     mj_kdl::Robot ra, rb;
@@ -377,17 +414,16 @@ TEST(EnvAdopt, RunsOnTheCallersPairAndNeverFreesIt)
 TEST(SceneFloor, PlacedAtFloorZ)
 {
     mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = true;
-    sc.floor_z    = -0.72;
-    sc.add_skybox = false;
+    sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
+    sc.use_stage = true;
+    sc.floor_z   = -0.72;
 
     mjModel *model = nullptr;
     mjData  *data  = nullptr;
     ASSERT_TRUE(mj_kdl::build_scene(&model, &data, &sc));
 
-    // By type, not by name: the ground plane is deliberately unnamed so it cannot collide
-    // with an asset that has a geom called "floor".
+    // By type: the ground plane is unnamed so it cannot clash with an asset's geom "floor".
     int floor_id = -1;
     for (int i = 0; i < model->ngeom; ++i) {
         if (model->geom_type[i] == mjGEOM_PLANE) floor_id = i;
@@ -396,55 +432,6 @@ TEST(SceneFloor, PlacedAtFloorZ)
     EXPECT_DOUBLE_EQ(model->geom_pos[3 * floor_id + 2], -0.72);
 
     mj_kdl::destroy_scene(model, data);
-}
-
-TEST(Recorder, OutputPathReachesFfmpegVerbatim)
-{
-    mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = true;
-    sc.add_skybox = false;
-    mj_kdl::Env env;
-    ASSERT_TRUE(mj_kdl::init_env(&env, &sc));
-
-    const fs::path dir = fs::temp_directory_path() / "mj_kdl_rec_test";
-    fs::remove_all(dir);
-    fs::create_directories(dir);
-    const fs::path out    = dir / "a \"quoted\" $(touch injected) name.mp4";
-    const fs::path marker = dir / "injected";
-
-    mj_kdl::VideoRecorder vr;
-    if (!mj_kdl::init_video_recorder(&vr, env.model, out.c_str(), 64, 48, 10))
-        GTEST_SKIP() << "no EGL or ffmpeg";
-    for (int i = 0; i < 5; ++i) ASSERT_TRUE(mj_kdl::record_frame(&vr, &env));
-    mj_kdl::cleanup(&vr);
-
-    EXPECT_TRUE(fs::exists(out)) << out;
-    EXPECT_GT(fs::file_size(out), 0u);
-    EXPECT_FALSE(fs::exists(marker)) << "the path went through a shell";
-    EXPECT_FALSE(fs::exists(fs::current_path() / "injected"));
-    fs::remove_all(dir);
-}
-
-TEST(Offscreen, RendersTheSceneIntoABuffer)
-{
-    mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = true;
-    sc.add_skybox = true;
-    mj_kdl::Env env;
-    ASSERT_TRUE(mj_kdl::init_env(&env, &sc));
-
-    constexpr int         kW = 64, kH = 48;
-    mj_kdl::VideoRecorder vr;
-    if (!mj_kdl::init_offscreen(&vr, env.model, kW, kH)) GTEST_SKIP() << "no EGL";
-    std::vector<std::uint8_t> rgb(kW * kH * 3, 0);
-    ASSERT_TRUE(mj_kdl::render_rgb(&vr, &env, rgb.data()));
-    mj_kdl::cleanup(&vr);
-
-    std::size_t lit = 0;
-    for (std::uint8_t c : rgb) lit += c != 0;
-    EXPECT_GT(lit, rgb.size() / 2) << "the floor and sky fill the frame";
 }
 
 TEST_F(InitTest, AFailureSaysWhy)
@@ -475,9 +462,9 @@ TEST(SceneSpecRequired, AnUnsetFieldFailsTheBuild)
         return ok;
     };
     mj_kdl::SceneSpec base;
-    base.timestep   = 0.002;
-    base.add_floor  = false;
-    base.add_skybox = false;
+    base.timestep  = 0.001;
+    base.gravity   = { 0.0, 0.0, -9.81 };
+    base.use_stage = false;
 
     mj_kdl::SceneObject cube = small_cube();
     cube.friction[0]         = 1.0;
@@ -504,13 +491,156 @@ TEST(SceneSpecRequired, AnUnsetFieldFailsTheBuild)
     no_fovy.cameras.push_back(cam);
     EXPECT_FALSE(builds(no_fovy));
 
+    mj_kdl::SceneSpec no_stage = base;
+    no_stage.use_stage.reset();
+    EXPECT_FALSE(builds(no_stage));
+
     mj_kdl::SceneSpec no_timestep = base;
     no_timestep.timestep          = NAN;
+    no_timestep.gravity           = { 0.0, 0.0, -9.81 };
     EXPECT_FALSE(builds(no_timestep));
 }
 
-int main(int argc, char *argv[])
+static mj_kdl::SceneObject drawn_shape(const std::string &name, mj_kdl::Shape shape)
 {
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
+    // Fixed, massless and with no colour or friction: what a scene draws on a body.
+    mj_kdl::SceneObject o;
+    o.name  = name;
+    o.shape = shape;
+    o.fixed = true;
+    o.mass  = 0.0;
+    for (int k = 0; k < 3; ++k) o.size[k] = 0.05;
+    return o;
+}
+
+TEST(SceneObjectShapes, EllipsoidAndMeshTakeMuJoCoDefaultsAndAddNoMass)
+{
+    const std::string stl = ex::find_asset("cabinet/cabinet_drawer.stl");
+    if (!fs::exists(stl)) GTEST_SKIP() << stl << " not found";
+
+    mj_kdl::SceneSpec sc;
+    sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
+    sc.use_stage = false;
+
+    mj_kdl::SceneObject cube = small_cube();
+    mj_kdl::SceneObject ball = drawn_shape("ball", mj_kdl::Shape::ELLIPSOID);
+    ball.size[2]             = 0.08;
+    ball.attach_to           = { mj_kdl::AttachKind::Body, "cube" };
+    mj_kdl::SceneObject mesh = drawn_shape("drawer", mj_kdl::Shape::MESH);
+    mesh.mesh_path           = stl;
+    for (int k = 0; k < 3; ++k) mesh.size[k] = 1.0;
+    mesh.attach_to             = { mj_kdl::AttachKind::Body, "cube" };
+    mj_kdl::SceneObject scaled = mesh;
+    scaled.name                = "drawer_x2";
+    for (int k = 0; k < 3; ++k) scaled.size[k] = 2.0;
+    sc.objects = { cube, ball, mesh, scaled };
+
+    mjModel       *m = nullptr;
+    mjData        *d = nullptr;
+    mj_kdl::Status s = mj_kdl::build_scene(&m, &d, &sc);
+    ASSERT_TRUE(s) << s.error;
+
+    const int ball_geom   = mj_name2id(m, mjOBJ_GEOM, "ball_geom");
+    const int mesh_geom   = mj_name2id(m, mjOBJ_GEOM, "drawer_geom");
+    const int scaled_geom = mj_name2id(m, mjOBJ_GEOM, "drawer_x2_geom");
+    ASSERT_GE(ball_geom, 0);
+    ASSERT_GE(mesh_geom, 0);
+    ASSERT_GE(scaled_geom, 0);
+    EXPECT_EQ(m->geom_type[ball_geom], mjGEOM_ELLIPSOID);
+    EXPECT_DOUBLE_EQ(m->geom_size[3 * ball_geom + 2], 0.08);
+    EXPECT_EQ(m->geom_type[mesh_geom], mjGEOM_MESH);
+    EXPECT_NEAR(m->geom_rbound[scaled_geom], 2.0 * m->geom_rbound[mesh_geom], 1e-9);
+
+    // Unset colour and friction are MuJoCo's own defaults, read from a default geom.
+    mjSpec  *ref  = mj_makeSpec();
+    mjsGeom *dflt = mjs_addGeom(mjs_findBody(ref, "world"), nullptr);
+    for (int k = 0; k < 4; ++k)
+        EXPECT_FLOAT_EQ(m->geom_rgba[4 * ball_geom + k], static_cast<float>(dflt->rgba[k]));
+    for (int k = 0; k < 3; ++k)
+        EXPECT_DOUBLE_EQ(m->geom_friction[3 * mesh_geom + k], dflt->friction[k]);
+    EXPECT_EQ(m->geom_group[mesh_geom], dflt->group);
+    mj_deleteSpec(ref);
+    EXPECT_EQ(m->geom_contype[mesh_geom], mj_kdl::SceneObject{}.contype);
+    EXPECT_EQ(m->geom_conaffinity[mesh_geom], mj_kdl::SceneObject{}.conaffinity);
+
+    // mass = 0: the cube's subtree weighs what the cube alone states.
+    const int cube_body = mj_name2id(m, mjOBJ_BODY, "cube");
+    ASSERT_GE(cube_body, 0);
+    EXPECT_NEAR(m->body_subtreemass[cube_body], 0.1, 1e-12);
+    mj_kdl::destroy_scene(m, d);
+}
+
+TEST(SceneObjectShapes, ContactBitmasksAndGroupReachTheGeom)
+{
+    mj_kdl::SceneSpec sc;
+    sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
+    sc.use_stage = false;
+
+    // Drawn only, colliding only in a group the viewer hides, and left at MuJoCo's defaults.
+    mj_kdl::SceneObject drawn   = drawn_shape("drawn", mj_kdl::Shape::BOX);
+    drawn.contype               = 0;
+    drawn.conaffinity           = 0;
+    drawn.group                 = 2;
+    mj_kdl::SceneObject touched = drawn_shape("touched", mj_kdl::Shape::SPHERE);
+    touched.group               = 3;
+    mj_kdl::SceneObject plain   = drawn_shape("plain", mj_kdl::Shape::CYLINDER);
+    sc.objects                  = { drawn, touched, plain };
+
+    mjModel       *m = nullptr;
+    mjData        *d = nullptr;
+    mj_kdl::Status s = mj_kdl::build_scene(&m, &d, &sc);
+    ASSERT_TRUE(s) << s.error;
+
+    struct Expected
+    {
+        const char *geom;
+        int         contype, conaffinity, group;
+    };
+    for (const auto &[name, contype, conaffinity, group] : { Expected{ "drawn_geom", 0, 0, 2 },
+                                                             Expected{ "touched_geom", 1, 1, 3 },
+                                                             Expected{ "plain_geom", 1, 1, 0 } }) {
+        const int g = mj_name2id(m, mjOBJ_GEOM, name);
+        ASSERT_GE(g, 0) << name;
+        EXPECT_EQ(m->geom_contype[g], contype) << name;
+        EXPECT_EQ(m->geom_conaffinity[g], conaffinity) << name;
+        EXPECT_EQ(m->geom_group[g], group) << name;
+    }
+    mj_kdl::destroy_scene(m, d);
+}
+
+TEST(SceneObjectShapes, IncompleteShapesFailTheBuild)
+{
+    const auto fails_naming = [](const mj_kdl::SceneObject &o) {
+        mj_kdl::SceneSpec sc;
+        sc.timestep      = 0.001;
+        sc.gravity       = { 0.0, 0.0, -9.81 };
+        sc.use_stage     = false;
+        sc.objects       = { o };
+        mjModel       *m = nullptr;
+        mjData        *d = nullptr;
+        mj_kdl::Status s = mj_kdl::build_scene(&m, &d, &sc);
+        mj_kdl::destroy_scene(m, d);
+        EXPECT_FALSE(s) << o.name;
+        EXPECT_NE(s.error.find(o.name), std::string::npos) << s.error;
+    };
+
+    fails_naming(drawn_shape("mesh_without_file", mj_kdl::Shape::MESH));
+
+    mj_kdl::SceneObject missing_mesh = drawn_shape("missing_mesh", mj_kdl::Shape::MESH);
+    missing_mesh.mesh_path           = "no_such_mesh.stl";
+    fails_naming(missing_mesh);
+
+    mj_kdl::SceneObject part_rgba = drawn_shape("part_rgba", mj_kdl::Shape::ELLIPSOID);
+    part_rgba.rgba[0]             = 1.0f;
+    fails_naming(part_rgba);
+
+    mj_kdl::SceneObject part_friction = drawn_shape("part_friction", mj_kdl::Shape::ELLIPSOID);
+    part_friction.friction[0]         = 1.0;
+    fails_naming(part_friction);
+
+    mj_kdl::SceneObject flat = drawn_shape("flat_ellipsoid", mj_kdl::Shape::ELLIPSOID);
+    flat.size[2]             = NAN;
+    fails_naming(flat);
 }
