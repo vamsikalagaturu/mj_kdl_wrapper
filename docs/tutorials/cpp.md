@@ -46,8 +46,8 @@ Scenes are declared with `SceneSpec`. `timestep` and `use_stage` have no
 defaults - they are choices the wrapper refuses to guess on your behalf.
 `use_stage = true` builds on a stage MJCF (floor, sky, haze, lights): the
 bundled `assets/stage/default.xml` unless `SceneSpec::stage` names another;
-`use_stage = false` builds on an empty world. `build_scene` fails unless `timestep` is set and > 0
-and `gravity` (the field in world axes, e.g. `{0.0, 0.0, -9.81}` m/s^2) is set. Calls that can fail return
+`use_stage = false` builds on an empty world. `build_scene` fails unless `use_stage`, `timestep`
+(> 0) and `gravity` (the field in world axes, e.g. `{0.0, 0.0, -9.81}` m/s^2) are set. Calls that can fail return
 `mj_kdl::Status`: `false` on failure, with the reason in `error`.
 
 ```cpp

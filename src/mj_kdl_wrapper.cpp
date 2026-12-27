@@ -321,7 +321,7 @@ static mjsBody *first_root_body(mjSpec *spec)
 // The spec a scene is built on: the stage, its planes raised by floor_z, or an empty world.
 static Status make_stage(const SceneSpec *sc, MjSpecPtr *out)
 {
-    if (!sc->use_stage) {
+    if (!*sc->use_stage) {
         *out = make_spec_ptr(mj_makeSpec());
         if (!*out) MJ_FAIL("mj_makeSpec() failed");
         return {};
@@ -1170,6 +1170,10 @@ Status
     }
     if (std::ranges::any_of(sc->gravity, [](double v) { return std::isnan(v); })) {
         MJ_FAIL("SceneSpec::gravity has no default; set the field in world axes, e.g. {0, 0, -9.81}"
+        );
+    }
+    if (!sc->use_stage) {
+        MJ_FAIL("SceneSpec::use_stage has no default; true builds on a stage, false on an empty world"
         );
     }
     ensure_plugins_loaded();

@@ -401,7 +401,7 @@ struct CameraSpec
 
 /** @ingroup grp_types
  *  Full scene description passed to build_scene().
- *  timestep (unset: NaN) and use_stage have no defaults; the caller must set both.
+ *  timestep, gravity and use_stage have no defaults; a scene that leaves one unset fails to build.
  *
  *  The stage is an MJCF file whose floor, sky, haze, lights and visual settings every scene
  *  is built on; the bundled assets/stage/default.xml is used when `stage` is empty. */
@@ -410,7 +410,7 @@ struct SceneSpec
     std::vector<RobotSpec> robots;
     double                 timestep = NAN;               // required; suggested 0.001 [s]
     std::array<double, 3>  gravity  = { NAN, NAN, NAN }; // required; world axes [m/s^2]
-    bool                   use_stage;                    // required; false builds on an empty world
+    std::optional<bool>    use_stage;                    // required; false builds on an empty world
     std::string            stage;            // stage MJCF path; empty = the bundled default
     double                 floor_z  = 0.0;   // added to the height of the stage's planes [m]
     bool       speculative_contacts = false; // MuJoCo's speculative flag: contacts before an impact

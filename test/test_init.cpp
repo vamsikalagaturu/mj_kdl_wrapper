@@ -491,6 +491,10 @@ TEST(SceneSpecRequired, AnUnsetFieldFailsTheBuild)
     no_fovy.cameras.push_back(cam);
     EXPECT_FALSE(builds(no_fovy));
 
+    mj_kdl::SceneSpec no_stage = base;
+    no_stage.use_stage.reset();
+    EXPECT_FALSE(builds(no_stage));
+
     mj_kdl::SceneSpec no_timestep = base;
     no_timestep.timestep          = NAN;
     no_timestep.gravity           = { 0.0, 0.0, -9.81 };

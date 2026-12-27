@@ -40,9 +40,9 @@ the same files into `~/.cache/mj_kdl_wrapper/assets` for programs outside this t
 
 ## Load From MJCF
 
-`SceneSpec` has no defaults for `timestep` or `use_stage`.
-Those are choices, not values the library can guess. `timestep` starts unset (NaN), and
-`build_scene()` fails unless it is > 0. String fields throughout the specs are `std::string`;
+`SceneSpec` has no defaults for `timestep`, `gravity` or `use_stage`.
+Those are choices, not values the library can guess: `build_scene()` fails when one is unset, or
+when `timestep` is not > 0. String fields throughout the specs are `std::string`;
 empty means "not set", and the `Env` keeps its own copy of the spec. `SceneSpec::robots` may be empty; object-only
 scenes are valid. `use_stage = true` builds the scene on a stage MJCF that supplies the floor,
 sky, haze and lights: by default the bundled `assets/stage/default.xml` (an infinite checker floor
