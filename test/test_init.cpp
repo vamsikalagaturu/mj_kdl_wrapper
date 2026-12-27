@@ -602,6 +602,7 @@ TEST(SceneObjectShapes, ContactBitmasksAndGroupReachTheGeom)
 {
     mj_kdl::SceneSpec sc;
     sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
     sc.use_stage = false;
 
     // Drawn only, colliding only in a group the viewer hides, and left at MuJoCo's defaults.
