@@ -194,11 +194,12 @@ if(MJ_KDL_VIEWER_ENABLED)
         list(APPEND _mj_kdl_studio_sources ${_sources})
     endforeach()
     # Linux takes the zenity file dialog. A plugin registers itself from a static initialiser, which
-    # the linker drops from a static library.
+    # the linker drops from a static library. src/studio_gui_spec.cpp includes gui_spec.cc.
     list(FILTER _mj_kdl_studio_sources EXCLUDE
-      REGEX "(_test|_win|/file_dialog|/object_launcher_plugin)\\.cc$")
+      REGEX "(_test|_win|/file_dialog|/object_launcher_plugin|/gui_spec)\\.cc$")
     add_library(mj_kdl_mujoco_studio STATIC
       ${_mj_kdl_studio_sources}
+      src/studio_gui_spec.cpp
       "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/imgui_bridge.cc"
       "${dear_imgui_SOURCE_DIR}/imgui.cpp"
       "${dear_imgui_SOURCE_DIR}/imgui_demo.cpp"

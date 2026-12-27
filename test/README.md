@@ -39,6 +39,7 @@ for exit code 0; the two that always open a window are left out.
 | `test_regressions` | fixes from the 0.4.0 audit: rebuilds, re-init, log levels |
 | `test_render` | offscreen rendering and recording (built only with `mj_kdl_wrapper::render`) |
 | `test_viewer` | a viewer that cannot open (built only with `mj_kdl_wrapper::viewer`) |
+| `test_inspector` | the Explorer's Spec, Model and Data tabs (built only with `mj_kdl_wrapper::viewer`) |
 | `test_camera_ros` | ROS camera publisher (built only when configured with ROS) |
 | `ex_*_headless` | each C++ example runs `--headless` and passes its own self-check (built only with the viewer) |
 
@@ -228,6 +229,15 @@ Built only with `mj_kdl_wrapper::viewer`.
 
 - **Viewer.AViewerThatCannotOpenReturnsAnError** -- with no display `open_viewer()` returns an
   error, registers no hook, and `step()` carries on.
+
+### test_inspector
+
+Built only with `mj_kdl_wrapper::viewer`; needs no display.
+
+- **Inspector.EveryTabDrawsEveryElement** -- the Spec, Model and Data tabs draw each element of a
+  model without a crash.
+- **Inspector.TheSpecTabShowsTheSpecsText** -- the Spec tab shows class names, mesh and texture
+  names and custom data as the MJCF gives them.
 
 ### test_camera_ros
 
