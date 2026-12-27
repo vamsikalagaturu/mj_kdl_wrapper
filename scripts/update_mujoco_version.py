@@ -83,8 +83,6 @@ def main() -> int:
         (f"MuJoCo {old_major_minor}", f"MuJoCo {new_major_minor}"),
     ]
     paths = [
-        # The MuJoCo tag whose sources render and the viewer compile.
-        ROOT / "mj_kdl_wrapper.repos",
         ROOT / "README.md",
         ROOT / "CLAUDE.md",
         ROOT / "docs/install/standalone.md",

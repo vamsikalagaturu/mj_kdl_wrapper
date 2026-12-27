@@ -38,9 +38,8 @@ jobs:
         with:
           path: ws/src/mj_kdl_wrapper
 
-      # The secorolab Orocos KDL fork is a workspace package, at ws/src/third_party/, and MuJoCo's
-      # source lands beside it.
-      - name: Import the Orocos KDL fork and MuJoCo
+      # The secorolab Orocos KDL fork is a workspace package, at ws/src/third_party/.
+      - name: Import the Orocos KDL fork
         run: vcs import ws/src < ws/src/mj_kdl_wrapper/mj_kdl_wrapper.repos
 
       # Build the shared KDL first, then the wrapper against it (FROM_PACKAGE).

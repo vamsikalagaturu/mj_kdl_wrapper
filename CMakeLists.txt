@@ -21,14 +21,6 @@ elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
     set(_MJ_KDL_CACHE_ROOT "$ENV{HOME}/.cache/mj_kdl_wrapper")
 endif()
 
-# The checkout `vcs import < mj_kdl_wrapper.repos` places here. Render and the viewer compile its
-# C++ renderer and Studio sources, which the release archive leaves out; the core needs none.
-set(
-  MJ_KDL_MUJOCO_DIR "${CMAKE_SOURCE_DIR}/third_party/mujoco"
-  CACHE PATH
-  "MuJoCo source checkout"
-)
-
 # Only the secorolab fork is used; a system liborocos-kdl never is.
 set(
   MJ_KDL_OROCOS_KDL_DIR "${CMAKE_SOURCE_DIR}/third_party/orocos_kinematics_dynamics"
@@ -117,23 +109,14 @@ set_target_properties(mujoco::mujoco PROPERTIES
 message(STATUS "MuJoCo : ${mujoco_release_SOURCE_DIR}")
 
 if(MJ_KDL_RENDER_ENABLED)
-    if(NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/CMakeLists.txt")
-        message(FATAL_ERROR
-          "No MuJoCo source at ${MJ_KDL_MUJOCO_DIR}. Run 'vcs import < mj_kdl_wrapper.repos', "
-          "point MJ_KDL_MUJOCO_DIR at a MuJoCo ${MJ_KDL_MUJOCO_VERSION} checkout, or build the "
-          "core only with -DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF.")
-    endif()
-    file(STRINGS "${MJ_KDL_MUJOCO_DIR}/include/mujoco/mujoco.h" MUJOCO_VERSION_HEADER_LINE
-         REGEX "^#define mjVERSION_HEADER ")
-    string(REGEX REPLACE ".*mjVERSION_HEADER +([0-9]+).*" "\\1" MUJOCO_VERSION_HEADER
-           "${MUJOCO_VERSION_HEADER_LINE}")
-    if(NOT MUJOCO_VERSION_HEADER STREQUAL "${MJ_KDL_MUJOCO_VERSION_HEADER}")
-        message(FATAL_ERROR
-          "mj_kdl_wrapper requires MuJoCo ${MJ_KDL_MUJOCO_VERSION} "
-          "(mjVERSION_HEADER ${MJ_KDL_MUJOCO_VERSION_HEADER}), but found "
-          "${MUJOCO_VERSION_HEADER} at ${MJ_KDL_MUJOCO_DIR}. "
-          "Run 'vcs import < mj_kdl_wrapper.repos'.")
-    endif()
+    # Render and the viewer compile MuJoCo's C++ renderer and Studio sources, which the release
+    # archive leaves out. SOURCE_SUBDIR names nothing, so this only downloads.
+    # FETCHCONTENT_SOURCE_DIR_MUJOCO_SOURCE names a checkout to use instead.
+    FetchContent_Declare(mujoco_source
+      URL "https://github.com/google-deepmind/mujoco/archive/refs/tags/${MJ_KDL_MUJOCO_VERSION}.tar.gz"
+      SOURCE_SUBDIR none
+    )
+    FetchContent_MakeAvailable(mujoco_source)
 
     add_library(mujoco::filament SHARED IMPORTED GLOBAL)
     set_target_properties(mujoco::filament PROPERTIES
@@ -146,11 +129,11 @@ if(MJ_KDL_RENDER_ENABLED)
     # keep theirs inside, or the loader could mix the two.
     set(_MJ_KDL_HIDE_STATIC "LINKER:--exclude-libs,ALL")
 
-    file(GLOB _mj_kdl_renderer_sources "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/*.cc")
+    file(GLOB _mj_kdl_renderer_sources "${mujoco_source_SOURCE_DIR}/src/render/filament/support/*.cc")
     list(FILTER _mj_kdl_renderer_sources EXCLUDE REGEX "/imgui_bridge\\.cc$")
     add_library(mj_kdl_mujoco_renderer STATIC ${_mj_kdl_renderer_sources})
     set_target_properties(mj_kdl_mujoco_renderer PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(mj_kdl_mujoco_renderer SYSTEM PUBLIC "${MJ_KDL_MUJOCO_DIR}/src")
+    target_include_directories(mj_kdl_mujoco_renderer SYSTEM PUBLIC "${mujoco_source_SOURCE_DIR}/src")
     target_link_libraries(mj_kdl_mujoco_renderer PUBLIC mujoco::filament)
 endif()
 
@@ -162,12 +145,12 @@ if(MJ_KDL_VIEWER_ENABLED)
         string(REPLACE ":" ";" _dep "${_dep}")
         list(GET _dep 0 _name)
         list(GET _dep 1 _repo)
-        file(READ "${MJ_KDL_MUJOCO_DIR}/cmake/third_party_deps/${_name}.cmake" _pin)
+        file(READ "${mujoco_source_SOURCE_DIR}/cmake/third_party_deps/${_name}.cmake" _pin)
         if(NOT _pin MATCHES "set\\(MUJOCO_DEP_VERSION_${_name}[ \n]+([^ \n]+)")
             message(FATAL_ERROR "No ${_name} version in MuJoCo ${MJ_KDL_MUJOCO_VERSION}")
         endif()
-        # SOURCE_SUBDIR names nothing, so this only downloads; add_subdirectory() below adds the
-        # ones with a CMake project, without their install rules.
+        # Downloaded only, as above; add_subdirectory() below adds the ones with a CMake project,
+        # without their install rules.
         FetchContent_Declare(${_name}
           URL           "https://github.com/${_repo}/archive/${CMAKE_MATCH_1}.tar.gz"
           SOURCE_SUBDIR none
@@ -190,7 +173,7 @@ if(MJ_KDL_VIEWER_ENABLED)
 
     set(_mj_kdl_studio_sources)
     foreach(_dir hal io render sim ux)
-        file(GLOB _sources "${MJ_KDL_MUJOCO_DIR}/studio/${_dir}/*.cc")
+        file(GLOB _sources "${mujoco_source_SOURCE_DIR}/studio/${_dir}/*.cc")
         list(APPEND _mj_kdl_studio_sources ${_sources})
     endforeach()
     # Linux takes the zenity file dialog. A plugin registers itself from a static initialiser, which
@@ -200,7 +183,7 @@ if(MJ_KDL_VIEWER_ENABLED)
     add_library(mj_kdl_mujoco_studio STATIC
       ${_mj_kdl_studio_sources}
       src/studio_gui_spec.cpp
-      "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/imgui_bridge.cc"
+      "${mujoco_source_SOURCE_DIR}/src/render/filament/support/imgui_bridge.cc"
       "${dear_imgui_SOURCE_DIR}/imgui.cpp"
       "${dear_imgui_SOURCE_DIR}/imgui_demo.cpp"
       "${dear_imgui_SOURCE_DIR}/imgui_draw.cpp"
@@ -215,7 +198,7 @@ if(MJ_KDL_VIEWER_ENABLED)
     set_target_properties(mj_kdl_mujoco_studio PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # Before the release's own copies of the ImGui headers.
     target_include_directories(mj_kdl_mujoco_studio SYSTEM BEFORE PUBLIC
-      "${MJ_KDL_MUJOCO_DIR}"
+      "${mujoco_source_SOURCE_DIR}"
       "${dear_imgui_SOURCE_DIR}"
       "${implot_SOURCE_DIR}"
     )

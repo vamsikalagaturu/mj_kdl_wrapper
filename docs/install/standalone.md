@@ -4,8 +4,7 @@ Full reference for building and installing `mj_kdl_wrapper` without ROS, as a
 plain CMake C++ library and/or a Python package. For ROS 2 / colcon, see the
 [ROS 2 Installation Guide](ros2.md).
 
-Instructions target Ubuntu/Debian. CMake checks `mjVERSION_HEADER` and stops if
-`MJ_KDL_MUJOCO_DIR` points at an unsupported MuJoCo release.
+Instructions target Ubuntu/Debian.
 
 ## Contents
 
@@ -24,9 +23,9 @@ Instructions target Ubuntu/Debian. CMake checks `mjVERSION_HEADER` and stops if
 
 | Dependency | Version / source | Notes |
 |------------|------------------|-------|
-| MuJoCo | `4.2.0`, `MJ_KDL_MUJOCO_VERSION` in `cmake/Versions.cmake`, tag in `mj_kdl_wrapper.repos` | The release archive, downloaded by CMake (sha256 pinned; Linux x86_64 and aarch64); render and the viewer also compile sources of the tag. The wheel depends on `mujoco==4.2.0` |
+| MuJoCo | `4.2.0`, `MJ_KDL_MUJOCO_VERSION` in `cmake/Versions.cmake` | The release archive, downloaded by CMake (sha256 pinned; Linux x86_64 and aarch64); render and the viewer also compile sources of the tag, downloaded the same way. The wheel depends on `mujoco==4.2.0` |
 | Orocos KDL | secorolab fork, branch `vereshchagin-driver-weighting`, from `mj_kdl_wrapper.repos` | Built from source; system `liborocos-kdl` is not used |
-| vcstool | any | Checks out the KDL fork and MuJoCo's source (`vcs import < mj_kdl_wrapper.repos`) |
+| vcstool | any | Checks out the KDL fork (`vcs import < mj_kdl_wrapper.repos`) |
 | CMake | `>=3.19` | Required to configure the C++ build |
 | C++ compiler | C++20-capable | `CMAKE_CXX_STANDARD` is set to 20 |
 | Python | `>=3.12` | Required for the Python package (the default python3 of Ubuntu 24.04) |
@@ -72,7 +71,7 @@ It makes up to three libraries:
 git clone https://github.com/vamsikalagaturu/mj_kdl_wrapper.git
 cd mj_kdl_wrapper
 
-# check out the KDL fork and MuJoCo's source into third_party/
+# check out the KDL fork into third_party/
 vcs import < mj_kdl_wrapper.repos
 
 # configure
@@ -91,9 +90,8 @@ What happens during configure/build:
   `libmujoco`, the Filament renderer `libmujoco_filament`, headers, plugins and materials. Nothing
   of MuJoCo itself is compiled, and no system paths are searched.
 - **render / viewer** compile the C++ renderer and Studio components the archive leaves out, from
-  `MJ_KDL_MUJOCO_DIR` (default `third_party/mujoco`, tag `4.2.0`, where `vcs import` puts it), plus,
-  for the viewer, ImGui, ImPlot, SDL2 and libwebp, downloaded at the versions that MuJoCo pins.
-  Configure stops when the checkout is missing or its `mjVERSION_HEADER` is not 4.2.0. They are
+  the source of the same tag, downloaded into `build/_deps/mujoco_source-src`, plus, for the
+  viewer, ImGui, ImPlot, SDL2 and libwebp, downloaded at the versions that MuJoCo pins. They are
   built when `MJ_KDL_WITH_RENDER` / `MJ_KDL_WITH_VIEWER` allow it (`AUTO`: render always, the
   viewer when X11 is found); configure prints `render : ON|OFF` and
   `viewer : ON|OFF`.
@@ -192,7 +190,7 @@ Each dependency has a default source, or can point at something you already have
 
 | To... | Set |
 |-------|-----|
-| Use a MuJoCo 4.2.0 source checkout from elsewhere | `-DMJ_KDL_MUJOCO_DIR=~/src/mujoco` |
+| Use a MuJoCo 4.2.0 source checkout instead of downloading it | `-DFETCHCONTENT_SOURCE_DIR_MUJOCO_SOURCE=~/src/mujoco` |
 | Use an unpacked MuJoCo 4.2.0 release instead of downloading it | `-DFETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE=~/mujoco-4.2.0` |
 | Download MuJoCo and the viewer's libraries once for several build directories | `-DFETCHCONTENT_BASE_DIR=~/.cache/mj_kdl_wrapper/deps` in each |
 | Build the core only | `-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF` |
@@ -302,7 +300,7 @@ Paths / sources:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `MJ_KDL_MUJOCO_DIR` | `third_party/mujoco` | MuJoCo source checkout (`vcs import < mj_kdl_wrapper.repos`) that render and the viewer compile parts of; the core needs none |
+| `FETCHCONTENT_SOURCE_DIR_MUJOCO_SOURCE` | (empty) | A MuJoCo source checkout of the same version to use instead of the download; the core needs none |
 | `FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE` | (empty) | An unpacked MuJoCo release archive to use instead of the download |
 | `MJ_KDL_OROCOS_KDL_DIR` | `third_party/orocos_kinematics_dynamics` | Fork source checkout (`vcs import < mj_kdl_wrapper.repos`), built in place |
 | `MJ_KDL_OROCOS_KDL_INSTALL_DIR` | (empty) | Pre-installed Orocos KDL prefix to consume (skips building and bundling the fork) |

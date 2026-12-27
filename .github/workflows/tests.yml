@@ -29,7 +29,7 @@ jobs:
             libeigen3-dev libegl-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
-      - name: Import the Orocos KDL fork and MuJoCo
+      - name: Import the Orocos KDL fork
         run: vcs import < mj_kdl_wrapper.repos
 
       - name: Cache ccache
