@@ -10,13 +10,13 @@
 ## Build
 
 - MuJoCo 4.2.0 is the release archive (`FetchContent`, sha256 pinned; `FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE` names an unpacked one): `libmujoco`, `libmujoco_filament`, headers, plugins, assets. MuJoCo itself is never compiled.
-- The archive's C++ classes (`mujoco::Renderer`, `mujoco::studio`) are built with libc++, so only the C API (`mj_*`, `mjrf_*`) of its libraries is used. Render and the viewer compile those classes from `third_party/mujoco` (`MJ_KDL_MUJOCO_DIR`, same tag) into the static `mj_kdl_mujoco_renderer` / `mj_kdl_mujoco_studio`, linked with `--exclude-libs,ALL` so their symbols never leave our libraries.
+- The archive's C++ classes (`mujoco::Renderer`, `mujoco::studio`) are built with libc++, so only the C API (`mj_*`, `mjrf_*`) of its libraries is used. Render and the viewer compile those classes from the source of the same tag (`FetchContent`; `FETCHCONTENT_SOURCE_DIR_MUJOCO_SOURCE` names a checkout) into the static `mj_kdl_mujoco_renderer` / `mj_kdl_mujoco_studio`, linked with `--exclude-libs,ALL` so their symbols never leave our libraries.
 - For the same reason never read an `mjSpec`'s `std::string` or `std::vector` members directly: use `mjs_getString()`, `mjs_getDouble()`, `mjs_getInStringVec()`. Studio's Spec tab does read them, so `src/studio_gui_spec.cpp` compiles `gui_spec.cc` with a table that goes through those calls.
 - ImGui, ImPlot, SDL2 and libwebp (viewer) are fetched at the commits in MuJoCo's `cmake/third_party_deps`; ImGui must match the one inside `libmujoco_filament`.
 - apt: `libeigen3-dev ffmpeg`; `libvulkan1` and a driver (`mesa-vulkan-drivers` without a GPU) to run render; `libx11-dev` (and the X/Wayland/GL headers SDL2 uses) for the viewer; ffmpeg only for recording.
 - CMake builds the secorolab Orocos KDL fork from `third_party/orocos_kinematics_dynamics` (`MJ_KDL_OROCOS_KDL_DIR`); it never clones it; system `liborocos-kdl` is never used.
-- `vcs import < mj_kdl_wrapper.repos` (vcstool, pip or apt) checks out the fork (branch `vereshchagin-driver-weighting`) and MuJoCo (tag `4.2.0`).
-- `cmake/Versions.cmake` holds `MJ_KDL_MUJOCO_VERSION`, which must match the `.repos` tag (CMake validates `mjVERSION_HEADER`), the archives' sha256 and googletest; `scripts/update_mujoco_version.py` moves them together.
+- `vcs import < mj_kdl_wrapper.repos` (vcstool, pip or apt) checks out the fork (branch `vereshchagin-driver-weighting`).
+- `cmake/Versions.cmake` holds `MJ_KDL_MUJOCO_VERSION` (the release archive and the source tag), the archives' sha256 and googletest; `scripts/update_mujoco_version.py` moves them together.
 - MuJoCo's own providers find the assets: `libmujoco_filament` its materials (`../bin/assets` in the archive, `<libdir>/assets` installed), `studio::RegisterProviders()` the fonts in `assets/` next to `libmj_kdl_viewer`.
 - The recorder renders on Vulkan (Filament's OpenGL opens an X display even offscreen); the window uses OpenGL.
 - Always build with all flags and pass the tests before calling a task done:

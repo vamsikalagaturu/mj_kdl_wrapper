@@ -37,7 +37,7 @@ in C++ and Python.
 ## Install
 
 Ubuntu/Debian, CMake >= 3.19, a C++20 compiler and, for Python, Python >= 3.12. CMake downloads
-the MuJoCo 4.2.0 release and builds the secorolab Orocos KDL fork (`mj_kdl_wrapper.repos`); the
+MuJoCo 4.2.0 and builds the secorolab Orocos KDL fork (`mj_kdl_wrapper.repos`); the
 system KDL is never used.
 
 ```bash
@@ -47,7 +47,7 @@ sudo apt install cmake g++ git python3-dev python3-venv vcstool libeigen3-dev ff
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
 git clone https://github.com/vamsikalagaturu/mj_kdl_wrapper.git && cd mj_kdl_wrapper
-vcs import < mj_kdl_wrapper.repos            # the KDL fork and MuJoCo's source, into third_party/
+vcs import < mj_kdl_wrapper.repos            # the KDL fork, into third_party/
 ```
 
 The Vulkan packages run the recorder, with or without a GPU or a display; the last two lines are
@@ -76,8 +76,8 @@ uv pip install .
 python python/mj_kdl_wrapper/examples/ex_table_pick_place.py --gui
 ```
 
-The wheel builds the core, the viewer and the recorder (with sources from `third_party/mujoco`,
-so `vcs import` and the apt headers above are needed first) and bundles the KDL fork, PyKDL
+The wheel builds the core, the viewer and the recorder (so `vcs import` and the apt headers
+above are needed first) and bundles the KDL fork, PyKDL
 and the `assets/` models; `libmujoco` and its plugins come from the pinned `mujoco` pip
 package.
 
@@ -91,8 +91,7 @@ vcs import src < src/mj_kdl_wrapper/mj_kdl_wrapper.repos
 source /opt/ros/jazzy/setup.bash
 colcon build --packages-select orocos_kdl --cmake-args -DENABLE_TESTS=OFF
 source install/setup.bash
-colcon build --packages-select mj_kdl_wrapper --cmake-args -DMJ_KDL_OROCOS_KDL_FROM_PACKAGE=ON \
-  -DMJ_KDL_MUJOCO_DIR="${PWD}/src/third_party/mujoco"
+colcon build --packages-select mj_kdl_wrapper --cmake-args -DMJ_KDL_OROCOS_KDL_FROM_PACKAGE=ON
 ```
 
 The [standalone](docs/install/standalone.md) and [ROS 2](docs/install/ros2.md) guides cover

@@ -60,14 +60,14 @@ non-ROS CI.
 
 ## ROS 2 C++
 
-Create the workspace, clone the wrapper, import the KDL fork and MuJoCo from its
+Create the workspace, clone the wrapper, import the KDL fork from its
 `mj_kdl_wrapper.repos`, then build KDL first and the wrapper against it:
 
 ```bash
 # Workspace with the KDL fork and the wrapper as sibling packages
 mkdir -p ~/ros2_ws/src && cd ~/ros2_ws
 git clone https://github.com/vamsikalagaturu/mj_kdl_wrapper.git src/mj_kdl_wrapper
-# the fork lands in src/third_party/orocos_kinematics_dynamics, MuJoCo in src/third_party/mujoco
+# the fork lands in src/third_party/orocos_kinematics_dynamics
 vcs import src < src/mj_kdl_wrapper/mj_kdl_wrapper.repos
 
 # Use your distro: jazzy or lyrical
@@ -77,11 +77,9 @@ source /opt/ros/jazzy/setup.bash
 colcon build --packages-select orocos_kdl --cmake-args -DENABLE_TESTS=OFF
 source install/setup.bash
 
-# 2. Build the wrapper against it (no clone, no rebuild, no bundling); the imported MuJoCo
-#    source, for render and the viewer, is outside the wrapper's own third_party/
+# 2. Build the wrapper against it (no clone, no rebuild, no bundling)
 colcon build --packages-select mj_kdl_wrapper \
   --cmake-args -DMJ_KDL_OROCOS_KDL_FROM_PACKAGE=ON \
-               -DMJ_KDL_MUJOCO_DIR="${PWD}/src/third_party/mujoco" \
                -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
 source install/setup.bash
 ```
@@ -89,8 +87,7 @@ source install/setup.bash
 Result: `mj_kdl_wrapper` links `install/orocos_kdl/lib/liborocos-kdl.so` and ships
 no KDL of its own; there is exactly one KDL in the overlay. Its install carries the MuJoCo
 release it uses (libraries, headers, plugins). Add
-`-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF` to build the core only, as CI does; that
-needs no MuJoCo source.
+`-DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF` to build the core only, as CI does.
 
 The wrapper checkout carries a `third_party/COLCON_IGNORE`, so a fork imported into its
 own `third_party/` for standalone builds is never picked up as a duplicate workspace

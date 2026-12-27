@@ -6,7 +6,7 @@ MuJoCo 4.2.0, from its release archive; the viewer and the recorder are optional
 
 | 0.5 | 0.6 |
 |-----|-----|
-| MuJoCo 3.14.0 release tarball downloaded into `~/.cache/mj_kdl_wrapper/mujoco-*` (`MJ_KDL_FETCH_MUJOCO`, `MJ_KDL_MUJOCO_URL`, sha256 pin) | the 4.2.0 archive, downloaded into the build directory (`FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE` names an unpacked one). Render and the viewer also need MuJoCo's source: `vcs import < mj_kdl_wrapper.repos` checks it out into `third_party/mujoco`. `MJ_KDL_MUJOCO_DIR` names that checkout, not an install |
+| MuJoCo 3.14.0 release tarball downloaded into `~/.cache/mj_kdl_wrapper/mujoco-*` (`MJ_KDL_FETCH_MUJOCO`, `MJ_KDL_MUJOCO_URL`, sha256 pin) | the 4.2.0 archive, downloaded into the build directory (`FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE` names an unpacked one). Render and the viewer also compile MuJoCo's source, downloaded the same way since 0.6.1 (`FETCHCONTENT_SOURCE_DIR_MUJOCO_SOURCE` names a checkout; 0.6.0 took it from `third_party/mujoco` or `MJ_KDL_MUJOCO_DIR`) |
 | apt `libglfw3-dev libgl-dev` | not needed; a Vulkan driver to run render (`libvulkan1 mesa-vulkan-drivers`), the X11/Wayland/GL headers (`libegl-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`) for the viewer |
 | One library `mj_kdl_wrapper` with the Simulate UI and the EGL recorder | core `mj_kdl_wrapper` (no GL, no window), `mj_kdl_wrapper::render` (`render.hpp`) and `mj_kdl_wrapper::viewer` (`viewer.hpp`); `MJ_KDL_WITH_RENDER` / `MJ_KDL_WITH_VIEWER` (`AUTO`/`ON`/`OFF`, the viewer needs render); `find_package(mj_kdl_wrapper COMPONENTS render viewer)`; pkg-config covers the core only |
 | `BUILD_RECORDER`, `SHOW_EQUALITY_PANEL`, `SHOW_GROUP_PANEL` | removed |

@@ -40,7 +40,7 @@ jobs:
           key: fetchcontent-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'test/CMakeLists.txt', 'cmake/Versions.cmake') }}
 
       # The docs link the fork's headers, so the docs target builds KDL.
-      - name: Import the Orocos KDL fork and MuJoCo
+      - name: Import the Orocos KDL fork
         run: vcs import < mj_kdl_wrapper.repos
 
       - name: Configure
