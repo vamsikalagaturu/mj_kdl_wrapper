@@ -33,7 +33,6 @@
 #include "studio/ux/imgui_widgets.h"
 #include "studio/ux/interaction.h"
 #include "studio/ux/picture_gui.h"
-#include "studio/ux/plugin.h"
 #include "studio/ux/status_bar.h"
 #include "studio/ux/theme.h"
 
@@ -114,6 +113,30 @@ struct Commands
     std::optional<std::pair<mjVisual, mjStatistic>>    visual; // the Visualization section's
     std::optional<RecordRequest>                       record;
     std::optional<std::string>                         save_xml;
+
+    // A later frame's commands on top of the ones the Env has not taken yet.
+    void add(Commands &&next)
+    {
+        const auto take = [](auto &to, auto &from) {
+            if (from) to = std::move(from);
+        };
+        if (next.reset) keyframe = next.keyframe;
+        take(reset, next.reset);
+        take(reload, next.reload);
+        take(single, next.single);
+        take(realtime_factor, next.realtime_factor);
+        take(history_index, next.history_index);
+        take(save_keyframe, next.save_keyframe);
+        take(nthread, next.nthread);
+        take(noise, next.noise);
+        take(state, next.state);
+        take(opt, next.opt);
+        take(visual, next.visual);
+        take(record, next.record);
+        take(save_xml, next.save_xml);
+        ctrl.insert(ctrl.end(), next.ctrl.begin(), next.ctrl.end());
+        eq_active.insert(eq_active.end(), next.eq_active.begin(), next.eq_active.end());
+    }
 
     // What holds an id, an index or a value of the model the window showed.
     void drop_model_edits()
@@ -297,9 +320,6 @@ static void inject_noise(const ViewerImpl *impl, const mjModel *m, mjData *d)
 // After an integrated step: what Studio's App does in PostStep, and the measured speed.
 static void after_step(ViewerImpl *impl, const mjModel *m, mjData *d)
 {
-    studio::ForEachPlugin<studio::ModelPlugin>([&](studio::ModelPlugin *plugin) {
-        if (plugin->post_step) plugin->post_step(plugin, m, d);
-    });
     studio::RecordHistoryFrame(impl->history, impl->timeline, m, d);
 
     const auto now = std::chrono::steady_clock::now();
@@ -330,7 +350,7 @@ static void publish(ViewerImpl *impl, Env *env)
             if (mjSpec *s = copy_model_spec(env->model)) spec = { s, mj_deleteSpec };
         }
     }
-    const bool rebuilt = model != nullptr;
+    const bool                        rebuilt = model != nullptr;
     const std::lock_guard<std::mutex> lock(impl->mtx);
     Snapshot                         &snap = impl->snapshot;
     if (model) {
@@ -371,9 +391,8 @@ static void publish(ViewerImpl *impl, Env *env)
                 base = mj_id2name(m, mjOBJ_BODY, m->body_parentid[moved(s.joints.front())]);
             std::string_view base_name = base ? base : "";
             if (base_name == "world") base_name = "";
-            s.label = !base_name.empty() ? std::string(base_name) : "Robot " + std::to_string(i);
-            s.tip_body =
-              !s.joints.empty() && s.joints.back().id >= 0 ? moved(s.joints.back()) : -1;
+            s.label    = !base_name.empty() ? std::string(base_name) : "Robot " + std::to_string(i);
+            s.tip_body = !s.joints.empty() && s.joints.back().id >= 0 ? moved(s.joints.back()) : -1;
             // The prefix init_robot_from_mjcf() was given is not kept (it resolves full names);
             // it is what the base body and joint names share, up to their last '_' or '/'.
             for (const JointStatus &js : s.joints) {
@@ -512,9 +531,6 @@ static void on_step(ViewerImpl *impl, Env *env, bool integrate)
             mjv_applyPerturbForce(m, d, &pert);
         }
         inject_noise(impl, m, d);
-        studio::ForEachPlugin<studio::ModelPlugin>([&](studio::ModelPlugin *plugin) {
-            if (plugin->pre_step) plugin->pre_step(plugin, m, d);
-        });
         impl->stepped = true;
     } else {
         // Paused, as in Studio, a drag moves the selected tree's free root (or mocap body) to the
@@ -572,7 +588,6 @@ struct WindowState
     std::vector<float>                  colours; // the Env's, taken with data
     std::vector<mjvGeom>                overlays;
     std::vector<mjvGeom>                scene_geoms; // the extra geoms render() last drew
-    mjvScene                            plugin_scene{};
 
     mjvCamera cam{};
     int       camera_idx = studio::kTumbleCameraIdx;
@@ -751,7 +766,7 @@ static void take_snapshot(ViewerImpl *impl, WindowState *ws, mujoco::Renderer *r
             ws->element   = nullptr; // it pointed into the old spec
             ws->model_gen = snap.model_gen;
             // The old data belongs to the old model: it never goes back to the Env.
-            ws->data  = std::exchange(snap.data, DataPtr(mj_makeData(model.get())));
+            ws->data   = std::exchange(snap.data, DataPtr(mj_makeData(model.get())));
             snap.fresh = false;
         } else if (snap.fresh) {
             std::swap(ws->data, snap.data);
@@ -762,7 +777,7 @@ static void take_snapshot(ViewerImpl *impl, WindowState *ws, mujoco::Renderer *r
             impl->want_overlays = true;
         }
         opt                        = snap.opt;
-        ws->robots                = snap.robots;
+        ws->robots                 = snap.robots;
         ws->recording              = snap.recording;
         ws->record_status          = snap.record_status;
         ws->speed_measured         = snap.speed_measured;
@@ -843,27 +858,16 @@ static void handle_mouse(WindowState *ws, const studio::Window &window)
     // Perturb section's Force or Torque mode, which leaves the camera where it is.
     const bool mode_drag = !io.KeyCtrl && ws->drag_mode != WindowState::kDragNone
                            && ImGui::IsMouseDown(ImGuiMouseButton_Left) && ws->pert.select > 0;
-    if (dragging && mode_drag) {
-        const bool       force  = ws->drag_mode == WindowState::kDragForce;
-        const mjtMouse   action = force ? (io.KeyShift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V)
-                                        : (io.KeyShift ? mjMOUSE_ROTATE_H : mjMOUSE_ROTATE_V);
+    if (dragging && (mode_drag || (io.KeyCtrl && ws->pert.select > 0))) {
+        const bool left   = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        const bool right  = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        const bool force  = mode_drag ? ws->drag_mode == WindowState::kDragForce
+                            : left    ? io.KeyAlt
+                                      : right;
+        mjtMouse   action = force ? (io.KeyShift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V)
+                                  : (io.KeyShift ? mjMOUSE_ROTATE_H : mjMOUSE_ROTATE_V);
+        if (!left && !right) action = mjMOUSE_ZOOM;
         const mjtPertBit active = force ? mjPERT_TRANSLATE : mjPERT_ROTATE;
-        if (active != ws->pert.active) studio::InitPerturb(m, d, &ws->cam, &ws->pert, active);
-        studio::MovePerturb(m, d, &ws->cam, &ws->pert, action, mouse_dx, mouse_dy, aspect_ratio);
-    } else if (dragging && io.KeyCtrl && ws->pert.select > 0) {
-        mjtMouse action = mjMOUSE_NONE;
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            if (io.KeyAlt)
-                action = io.KeyShift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V;
-            else
-                action = io.KeyShift ? mjMOUSE_ROTATE_H : mjMOUSE_ROTATE_V;
-        } else if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-            action = io.KeyShift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V;
-        } else if (ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-            action = mjMOUSE_ZOOM;
-        }
-        const mjtPertBit active =
-          (action == mjMOUSE_MOVE_V || action == mjMOUSE_MOVE_H) ? mjPERT_TRANSLATE : mjPERT_ROTATE;
         if (active != ws->pert.active) studio::InitPerturb(m, d, &ws->cam, &ws->pert, active);
         studio::MovePerturb(m, d, &ws->cam, &ws->pert, action, mouse_dx, mouse_dy, aspect_ratio);
     }
@@ -968,6 +972,27 @@ static void set_font_scale(WindowState *ws, float scale)
     studio::RescaleDock(ws->font_scale / old);
 }
 
+// The key of a shortcut in mjVISSTRING, ImGuiKey_None for a flag without one.
+static ImGuiKey shortcut_key(const char *shortcut)
+{
+    const char c = shortcut[0];
+    if (c >= 'A' && c <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + (c - 'A'));
+    switch (c) {
+    case ',':
+        return ImGuiKey_Comma;
+    case ';':
+        return ImGuiKey_Semicolon;
+    case '\'':
+        return ImGuiKey_Apostrophe;
+    case '`':
+        return ImGuiKey_GraveAccent;
+    case '\\':
+        return ImGuiKey_Backslash;
+    default:
+        return ImGuiKey_None;
+    }
+}
+
 /* Studio's App::HandleKeyboardEvents. Every key reaches key_pressed(); a key the caller captured
  * does nothing in the viewer. Open Model, Unload and the editor's Delete have no Env to act on. */
 static void handle_keys(ViewerImpl *impl, WindowState *ws, Commands *cmd)
@@ -1050,58 +1075,8 @@ static void handle_keys(ViewerImpl *impl, WindowState *ws, Commands *cmd)
         vis.label = (vis.label + 1) % mjNLABEL;
     } else if (chord(ImGuiKey_F11)) {
         ws->full_screen = !ws->full_screen;
-    } else if (chord(ImGuiKey_H)) {
-        toggle_flag(vis.flags[mjVIS_CONVEXHULL]);
-    } else if (chord(ImGuiKey_X)) {
-        toggle_flag(vis.flags[mjVIS_TEXTURE]);
-    } else if (chord(ImGuiKey_J)) {
-        toggle_flag(vis.flags[mjVIS_JOINT]);
-    } else if (!freecam && chord(ImGuiKey_Q)) {
-        toggle_flag(vis.flags[mjVIS_CAMERA]);
-    } else if (chord(ImGuiKey_U)) {
-        toggle_flag(vis.flags[mjVIS_ACTUATOR]);
-    } else if (chord(ImGuiKey_Comma)) {
-        toggle_flag(vis.flags[mjVIS_ACTIVATION]);
-    } else if (chord(ImGuiKey_Z)) {
-        toggle_flag(vis.flags[mjVIS_LIGHT]);
-    } else if (chord(ImGuiKey_V)) {
-        toggle_flag(vis.flags[mjVIS_TENDON]);
-    } else if (chord(ImGuiKey_Y)) {
-        toggle_flag(vis.flags[mjVIS_RANGEFINDER]);
-    } else if (!freecam && chord(ImGuiKey_E)) {
-        toggle_flag(vis.flags[mjVIS_CONSTRAINT]);
-    } else if (chord(ImGuiKey_I)) {
-        toggle_flag(vis.flags[mjVIS_INERTIA]);
-    } else if (chord(ImGuiKey_Apostrophe)) {
-        toggle_flag(vis.flags[mjVIS_SCLINERTIA]);
-    } else if (chord(ImGuiKey_B)) {
-        toggle_flag(vis.flags[mjVIS_PERTFORCE]);
-    } else if (chord(ImGuiKey_O)) {
-        toggle_flag(vis.flags[mjVIS_PERTOBJ]);
-    } else if (chord(ImGuiKey_C)) {
-        toggle_flag(vis.flags[mjVIS_CONTACTPOINT]);
-    } else if (chord(ImGuiKey_N)) {
-        toggle_flag(vis.flags[mjVIS_ISLAND]);
-    } else if (chord(ImGuiKey_F)) {
-        toggle_flag(vis.flags[mjVIS_CONTACTFORCE]);
-    } else if (chord(ImGuiKey_P)) {
-        toggle_flag(vis.flags[mjVIS_CONTACTSPLIT]);
-    } else if (chord(ImGuiKey_T)) {
-        toggle_flag(vis.flags[mjVIS_TRANSPARENT]);
-    } else if (!freecam && chord(ImGuiKey_A)) {
-        toggle_flag(vis.flags[mjVIS_AUTOCONNECT]);
-    } else if (chord(ImGuiKey_M)) {
-        toggle_flag(vis.flags[mjVIS_COM]);
-    } else if (!freecam && chord(ImGuiKey_D)) {
-        toggle_flag(vis.flags[mjVIS_STATIC]);
     } else if (!freecam && chord(ImGuiKey_W)) {
         toggle_flag(ws->render_flags[mjRND_WIREFRAME]);
-    } else if (chord(ImGuiKey_Semicolon)) {
-        toggle_flag(vis.flags[mjVIS_SKIN]);
-    } else if (chord(ImGuiKey_GraveAccent)) {
-        toggle_flag(vis.flags[mjVIS_BODYBVH]);
-    } else if (chord(ImGuiKey_Backslash)) {
-        toggle_flag(vis.flags[mjVIS_MESHBVH]);
     } else if (chord(ImGuiKey_Escape)) {
         ws->camera_idx = studio::SetCamera(m, &ws->cam, studio::kTumbleCameraIdx);
     } else if (chord(ImGuiKey_LeftBracket)) {
@@ -1109,24 +1084,20 @@ static void handle_keys(ViewerImpl *impl, WindowState *ws, Commands *cmd)
     } else if (chord(ImGuiKey_RightBracket)) {
         ws->camera_idx = studio::SetCamera(m, &ws->cam, ws->camera_idx + 1);
     } else {
-        bool group_key = false;
-        for (int g = 0; g < 6 && !group_key; ++g) {
+        for (int g = 0; g < 6; ++g) {
             const ImGuiKey key = static_cast<ImGuiKey>(ImGuiKey_0 + g);
-            if (chord(key | ImGuiMod_Shift)) {
-                toggle_flag(vis.sitegroup[g]);
-                group_key = true;
-            } else if (chord(key)) {
-                toggle_flag(vis.geomgroup[g]);
-                group_key = true;
-            }
+            if (chord(key | ImGuiMod_Shift)) toggle_flag(vis.sitegroup[g]);
+            if (chord(key)) toggle_flag(vis.geomgroup[g]);
         }
-        // Unless WASD/QE flew the fly camera, offer the keys to plugins.
-        if (!group_key
-            && (!freecam || !studio::MoveCameraWithKeys(m, &ws->cam, studio::ReadImGuiCameraInput(), &ws->cam_speed))) {
-            studio::ForEachPlugin<studio::KeyHandlerPlugin>([&](studio::KeyHandlerPlugin *p) {
-                if (p->key_chord && p->on_key_pressed && chord(p->key_chord)) p->on_key_pressed(p);
-            });
+        for (int i = 0; i < mjNVISFLAG; ++i) {
+            const ImGuiKey key = shortcut_key(mjVISSTRING[i][2]);
+            const bool     flies =
+              key == ImGuiKey_A || key == ImGuiKey_D || key == ImGuiKey_E || key == ImGuiKey_Q;
+            if (key != ImGuiKey_None && !(freecam && flies) && chord(key))
+                toggle_flag(vis.flags[i]);
         }
+        if (freecam)
+            studio::MoveCameraWithKeys(m, &ws->cam, studio::ReadImGuiCameraInput(), &ws->cam_speed);
     }
 }
 
@@ -1243,20 +1214,22 @@ static void
     ws->pip_sizes[texture] = { width, height };
 }
 
+static std::string camera_name(const mjModel *m, int id)
+{
+    const char *name = mj_id2name(m, mjOBJ_CAMERA, id);
+    return name ? name : "Camera " + std::to_string(id);
+}
+
 // Studio's PipGui row for one view (camera, mode), then its image at the window's aspect ratio.
 static void camera_view_gui(WindowState *ws, const Gfx &gfx, studio::PipState *pip, float aspect)
 {
     const mjModel *m           = ws->model.get();
     const float    avail       = ImGui::GetContentRegionAvail().x;
     const float    combo_width = (avail - ImGui::GetStyle().ItemSpacing.x) / 2;
-    const auto     camera_name = [m](int i) {
-        const char *name = mj_id2name(m, mjOBJ_CAMERA, i);
-        return name ? std::string(name) : "Camera " + std::to_string(i);
-    };
     ImGui::SetNextItemWidth(combo_width);
-    if (ImGui::BeginCombo("##camera", camera_name(pip->camera).c_str())) {
+    if (ImGui::BeginCombo("##camera", camera_name(m, pip->camera).c_str())) {
         for (int i = 0; i < m->ncam; ++i)
-            if (ImGui::Selectable(camera_name(i).c_str(), pip->camera == i)) pip->camera = i;
+            if (ImGui::Selectable(camera_name(m, i).c_str(), pip->camera == i)) pip->camera = i;
         ImGui::EndCombo();
     }
     ImGui::SameLine();
@@ -1524,28 +1497,25 @@ static bool element_world_frame(
   const mjtNum **mat
 )
 {
-    const int id = mjs_getId(element);
+    const int  id    = mjs_getId(element);
+    const auto frame = [&](int count, const mjtNum *xpos, const mjtNum *xmat) {
+        if (id < 0 || id >= count) return false;
+        *pos = xpos + 3 * id, *mat = xmat + 9 * id;
+        return true;
+    };
     switch (element->elemtype) {
     case mjOBJ_BODY:
-        if (id < 0 || id >= m->nbody) return false;
-        *pos = d->xpos + 3 * id, *mat = d->xmat + 9 * id;
-        return true;
+        return frame(m->nbody, d->xpos, d->xmat);
     case mjOBJ_JOINT:
         if (id < 0 || id >= m->njnt) return false;
         *pos = d->xanchor + 3 * id, *mat = d->xmat + 9 * m->jnt_bodyid[id];
         return true;
     case mjOBJ_GEOM:
-        if (id < 0 || id >= m->ngeom) return false;
-        *pos = d->geom_xpos + 3 * id, *mat = d->geom_xmat + 9 * id;
-        return true;
+        return frame(m->ngeom, d->geom_xpos, d->geom_xmat);
     case mjOBJ_SITE:
-        if (id < 0 || id >= m->nsite) return false;
-        *pos = d->site_xpos + 3 * id, *mat = d->site_xmat + 9 * id;
-        return true;
+        return frame(m->nsite, d->site_xpos, d->site_xmat);
     case mjOBJ_CAMERA:
-        if (id < 0 || id >= m->ncam) return false;
-        *pos = d->cam_xpos + 3 * id, *mat = d->cam_xmat + 9 * id;
-        return true;
+        return frame(m->ncam, d->cam_xpos, d->cam_xmat);
     default:
         return false;
     }
@@ -1571,6 +1541,28 @@ static int fixed_frame_id(const WindowState *ws)
     return -1;
 }
 
+// row(type, id, name) for each body, from first_body on, and site the filter passes, under
+// headings.
+template<class Row>
+static void frame_rows(const mjModel *m, const ImGuiTextFilter &filter, int first_body, Row row)
+{
+    for (const auto &[type, first, count, heading] :
+         { std::tuple{ mjOBJ_BODY, first_body, m->nbody, "Bodies" },
+           std::tuple{ mjOBJ_SITE, 0, m->nsite, "Sites" } }) {
+        if (count == 0) continue;
+        ImGui::SeparatorText(heading);
+        ImGui::PushID(heading);
+        for (int i = first; i < count; ++i) {
+            const std::string name = frame_label(m, type, i);
+            if (!filter.PassFilter(name.c_str())) continue;
+            ImGui::PushID(i);
+            row(type, i, name);
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
+}
+
 // RViz's Fixed Frame: world or any body or site, under a name search.
 static void fixed_frame_gui(WindowState *ws)
 {
@@ -1582,21 +1574,11 @@ static void fixed_frame_gui(WindowState *ws)
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ws->fixed_frame_filter.Draw("##fixed_frame_filter", -FLT_MIN);
         if (ImGui::Selectable("world", world)) ws->fixed_frame = { mjOBJ_UNKNOWN, "" };
-        for (const auto &[type, count, heading] : { std::tuple{ mjOBJ_BODY, m->nbody, "Bodies" },
-                                                    std::tuple{ mjOBJ_SITE, m->nsite, "Sites" } }) {
-            if (count == 0) continue;
-            ImGui::SeparatorText(heading);
-            ImGui::PushID(heading);
-            for (int i = type == mjOBJ_BODY ? 1 : 0; i < count; ++i) {
-                std::string name = frame_label(m, type, i);
-                if (!ws->fixed_frame_filter.PassFilter(name.c_str())) continue;
-                const bool chosen = ws->fixed_frame.first == type && ws->fixed_frame.second == name;
-                ImGui::PushID(i);
-                if (ImGui::Selectable(name.c_str(), chosen)) ws->fixed_frame = { type, name };
-                ImGui::PopID();
-            }
-            ImGui::PopID();
-        }
+        const auto row = [ws](mjtObj type, int, const std::string &name) {
+            const std::pair<mjtObj, std::string> frame{ type, name };
+            if (ImGui::Selectable(name.c_str(), ws->fixed_frame == frame)) ws->fixed_frame = frame;
+        };
+        frame_rows(m, ws->fixed_frame_filter, 1, row);
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", "The frame the rows below Studio's state the element's pose in");
@@ -1806,9 +1788,9 @@ static void explorer_gui(WindowState *ws)
     studio::ImGui_EndHSplit(open);
 }
 
-// Studio's App::MainMenuGui. The Env owns the model, so Open, Unload, the spec Editor and the
-// graphics-mode switch are shown but disabled.
-static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
+// Studio's App::MainMenuGui, less what an Env that owns the model rules out: Open, Unload, the
+// spec Editor and the graphics-mode switch.
+static void main_menu_gui(WindowState *ws, Commands *cmd)
 {
     const mjModel *m = ws->model.get();
     ImGui::PushStyleVar(
@@ -1817,8 +1799,6 @@ static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
     );
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
-            ImGui::MenuItem("Open Model File", "Ctrl+O", false, false);
-            ImGui::Separator();
             if (ImGui::MenuItem("Save XML", "Ctrl+S")) ws->file_dialog = WindowState::kSaveXml;
             if (ImGui::MenuItem("Save MJB", "Ctrl+Shift+S"))
                 ws->file_dialog = WindowState::kSaveMjb;
@@ -1828,8 +1808,6 @@ static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
             if (ImGui::MenuItem("Print Model", "Ctrl+M"))
                 ws->file_dialog = WindowState::kPrintModel;
             if (ImGui::MenuItem("Print Data", "Ctrl+D")) ws->file_dialog = WindowState::kPrintData;
-            ImGui::Separator();
-            ImGui::MenuItem("Unload", "Ctrl+U", false, false);
             ImGui::Separator();
             if (ImGui::MenuItem("Quit", "Ctrl+Q")) ws->quit = true;
             ImGui::EndMenu();
@@ -1885,18 +1863,12 @@ static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
                 ws->theme = studio::LoadSettings(ws->ini_path, ws->default_theme);
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Options", "Tab", ws->options_panel))
-                ws->options_panel = !ws->options_panel;
-            if (ImGui::MenuItem("Inspector", "Shift+Tab", ws->inspector_panel))
-                ws->inspector_panel = !ws->inspector_panel;
-            ImGui::MenuItem("Editor (\xEF\x83\x83)", nullptr, false, false);
-            if (ImGui::MenuItem("Toolbar", nullptr, ws->toolbar)) ws->toolbar = !ws->toolbar;
-            if (ImGui::MenuItem("View Gizmo", nullptr, ws->view_gizmo))
-                ws->view_gizmo = !ws->view_gizmo;
-            if (ImGui::MenuItem("Status Bar", nullptr, ws->status_bar))
-                ws->status_bar = !ws->status_bar;
-            if (ImGui::MenuItem("Full Screen", "F11", ws->full_screen))
-                ws->full_screen = !ws->full_screen;
+            ImGui::MenuItem("Options", "Tab", &ws->options_panel);
+            ImGui::MenuItem("Inspector", "Shift+Tab", &ws->inspector_panel);
+            ImGui::MenuItem("Toolbar", nullptr, &ws->toolbar);
+            ImGui::MenuItem("View Gizmo", nullptr, &ws->view_gizmo);
+            ImGui::MenuItem("Status Bar", nullptr, &ws->status_bar);
+            ImGui::MenuItem("Full Screen", "F11", &ws->full_screen);
             ImGui::Separator();
             if (ImGui::MenuItem("Info", "F2", ws->info)) toggle_window(ws->info);
             if (ImGui::MenuItem("Profiler", "F3", ws->profiler_open)) toggle_profiler(ws);
@@ -1906,39 +1878,11 @@ static void main_menu_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
                 ws->camera_views.push_back({ .id = ws->next_camera_view++, .pip = {} });
             ImGui::Separator();
             studio::ThemeMenuGui(&ws->theme);
-            if (ImGui::BeginMenu("Graphics Mode (Experimental)")) {
-                const studio::GraphicsMode mode = gfx.window->GetGraphicsMode();
-                ImGui::MenuItem(
-                  "Filament OpenGL", nullptr, mode == studio::GraphicsMode::FilamentOpenGl, false
-                );
-                ImGui::MenuItem(
-                  "Filament OpenGL Headless",
-                  nullptr,
-                  mode == studio::GraphicsMode::FilamentOpenGlHeadless,
-                  false
-                );
-                ImGui::MenuItem(
-                  "Filament OpenGL Software",
-                  nullptr,
-                  mode == studio::GraphicsMode::FilamentOpenGlSoftware,
-                  false
-                );
-                ImGui::MenuItem(
-                  "Filament Vulkan", nullptr, mode == studio::GraphicsMode::FilamentVulkan, false
-                );
-                ImGui::MenuItem(
-                  "Filament Vulkan Software",
-                  nullptr,
-                  mode == studio::GraphicsMode::FilamentVulkanSoftware,
-                  false
-                );
-                ImGui::EndMenu();
-            }
             ImGui::EndMenu();
         }
 
         if (ImGui::BeginMenu("Plugins")) {
-            // Placeholder, as in Studio: the plugins add their items below.
+            ImGui::MenuItem("Filament", nullptr, &ws->filament_editor);
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Help")) {
@@ -2136,18 +2080,16 @@ static void help_gui()
     ImGui::NextColumn();
     ImGui::Indent(indent);
     ImGui::SeparatorText("Flags");
-    lines({ "Activation",     "Actuator",      "Auto Connect",   "Body Tree",     "Camera",
-            "Center of Mass", "Constraint",    "Contact Force",  "Contact Point", "Contact Split",
-            "Convex Hull",    "Inertia",       "Island",         "Joint",         "Light",
-            "Mesh Tree",      "Perturb Force", "Perturb Object", "Range Finder",  "Scale Inertia",
-            "Skin",           "Static Body",   "Tendon",         "Texture",       "Transparent",
-            "Wireframe" });
+    for (const auto &flag : mjVISSTRING)
+        if (*flag[2]) ImGui::TextUnformatted(flag[0]);
+    ImGui::TextUnformatted("Wireframe");
 
     ImGui::NextColumn();
     ImGui::Indent(indent);
     ImGui::SeparatorText("");
-    lines({ ",", "U", "A",  "`", "Q", "M", "E", "F", "C", "P", "H", "I", "N",
-            "J", "Z", "\\", "B", "O", "Y", "'", ";", "D", "V", "X", "T", "W" });
+    for (const auto &flag : mjVISSTRING)
+        if (*flag[2]) ImGui::TextUnformatted(flag[2]);
+    ImGui::TextUnformatted("W");
     ImGui::Columns();
 }
 
@@ -2156,58 +2098,39 @@ static void rendering_gui(WindowState *ws, float min_width)
 {
     const mjModel *m = ws->model.get();
     ImGui::PushID("RenderingSection");
-    char frame_label_tmp[32];
-    std::snprintf(frame_label_tmp, sizeof(frame_label_tmp), " %s  Camera", studio::ICON_FA_CAMERA);
-    const float combo_w =
-      -ImGui::CalcTextSize(frame_label_tmp).x - ImGui::GetStyle().ItemInnerSpacing.x;
+    const auto text = [](const char *icon, const char *label) {
+        return std::string(icon) + "  " + label;
+    };
+    const std::string camera_text = text(studio::ICON_FA_CAMERA, "Camera");
+    const float       combo_w =
+      -ImGui::CalcTextSize((" " + camera_text).c_str()).x - ImGui::GetStyle().ItemInnerSpacing.x;
 
-    {
-        const std::string cam_name = studio::GetCameraName(m, ws->cam, ws->camera_idx);
-        char              camera_text[32];
-        std::snprintf(camera_text, sizeof(camera_text), "%s  Camera", studio::ICON_FA_CAMERA);
-        ImGui::SetNextItemWidth(combo_w);
-        if (ImGui::BeginCombo(camera_text, cam_name.c_str())) {
-            const auto select = [&](int idx) {
-                const std::string name = studio::GetCameraName(m, ws->cam, idx);
-                if (ImGui::Selectable(name.c_str(), ws->camera_idx == idx))
-                    ws->camera_idx = studio::SetCamera(m, &ws->cam, idx);
-            };
-            select(studio::kTumbleCameraIdx);
-            select(studio::kFreeCameraIdx);
-            select(studio::kTrackingCameraIdx);
-            for (int c = 0; c < m->ncam; c++) select(c);
-            ImGui::EndCombo();
-        }
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::BeginCombo(
+          camera_text.c_str(), studio::GetCameraName(m, ws->cam, ws->camera_idx).c_str()
+        )) {
+        const auto select = [&](int idx) {
+            const std::string name = studio::GetCameraName(m, ws->cam, idx);
+            if (ImGui::Selectable(name.c_str(), ws->camera_idx == idx))
+                ws->camera_idx = studio::SetCamera(m, &ws->cam, idx);
+        };
+        select(studio::kTumbleCameraIdx);
+        select(studio::kFreeCameraIdx);
+        select(studio::kTrackingCameraIdx);
+        for (int c = 0; c < m->ncam; c++) select(c);
+        ImGui::EndCombo();
     }
-    {
-        char label_text[32];
-        std::snprintf(label_text, sizeof(label_text), "%s  Label", studio::ICON_FA_COMMENT);
-        ImGui::SetNextItemWidth(combo_w);
-        if (ImGui::BeginCombo(label_text, mjLABELSTRING[ws->opt.label])) {
-            for (int n = 0; n < mjNLABEL; n++)
-                if (ImGui::Selectable(mjLABELSTRING[n], ws->opt.label == n)) ws->opt.label = n;
-            ImGui::EndCombo();
-        }
-    }
-    {
-        char frame_text[32];
-        std::snprintf(frame_text, sizeof(frame_text), "%s  Frame", studio::ICON_FA_ARROWS);
-        ImGui::SetNextItemWidth(combo_w);
-        if (ImGui::BeginCombo(frame_text, mjFRAMESTRING[ws->opt.frame])) {
-            for (int n = 0; n < mjNFRAME; n++)
-                if (ImGui::Selectable(mjFRAMESTRING[n], ws->opt.frame == n)) ws->opt.frame = n;
-            ImGui::EndCombo();
-        }
-    }
-    {
-        char copy_cam_label[48];
-        std::snprintf(
-          copy_cam_label, sizeof(copy_cam_label), "%s  Copy Camera", studio::ICON_FA_COPY
-        );
-        if (ImGui::Button(copy_cam_label))
-            studio::MaybeSaveToClipboard(studio::CameraToString(ws->data.get(), &ws->cam));
-        ImGui::SetItemTooltip("%s", "Copy the current camera pose as an MJCF XML string");
-    }
+    ImGui::SetNextItemWidth(combo_w);
+    ImGui::Combo(
+      text(studio::ICON_FA_COMMENT, "Label").c_str(), &ws->opt.label, mjLABELSTRING, mjNLABEL
+    );
+    ImGui::SetNextItemWidth(combo_w);
+    ImGui::Combo(
+      text(studio::ICON_FA_ARROWS, "Frame").c_str(), &ws->opt.frame, mjFRAMESTRING, mjNFRAME
+    );
+    if (ImGui::Button(text(studio::ICON_FA_COPY, "Copy Camera").c_str()))
+        studio::MaybeSaveToClipboard(studio::CameraToString(ws->data.get(), &ws->cam));
+    ImGui::SetItemTooltip("%s", "Copy the current camera pose as an MJCF XML string");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -2226,34 +2149,23 @@ static void frames_gui(WindowState *ws)
     const bool all = ImGui::Button("All");
     ImGui::SameLine();
     const bool none = ImGui::Button("None");
-    for (const auto &[type, count, heading] : { std::tuple{ mjOBJ_BODY, m->nbody, "Bodies" },
-                                                std::tuple{ mjOBJ_SITE, m->nsite, "Sites" } }) {
-        if (count == 0) continue;
-        ImGui::SeparatorText(heading);
-        ImGui::PushID(heading);
-        for (int i = 0; i < count; ++i) {
-            std::pair<mjtObj, std::string> key{ type, frame_label(m, type, i) };
-            if (!ws->frame_filter.PassFilter(key.second.c_str())) continue;
-            if (all) ws->shown_frames.insert(key);
-            if (none) ws->shown_frames.erase(key);
-            bool shown = ws->shown_frames.count(key) > 0;
-            ImGui::PushID(i);
-            if (ImGui::Checkbox("##shown", &shown)) {
-                if (shown)
-                    ws->shown_frames.insert(key);
-                else
-                    ws->shown_frames.erase(key);
-            }
-            ImGui::SameLine();
-            const bool selected =
-              ws->element && ws->element->elemtype == type && mjs_getId(ws->element) == i;
-            if (selected) push_selected_colors();
-            if (ImGui::Selectable(key.second.c_str(), selected)) select_element(ws, type, i);
-            if (selected) ImGui::PopStyleColor(kSelectedColors);
-            ImGui::PopID();
+    frame_rows(m, ws->frame_filter, 0, [&](mjtObj type, int i, const std::string &name) {
+        const std::pair<mjtObj, std::string> key{ type, name };
+        bool       shown   = (all || ws->shown_frames.count(key) > 0) && !none;
+        const bool clicked = ImGui::Checkbox("##shown", &shown);
+        if (all || none || clicked) {
+            if (shown)
+                ws->shown_frames.insert(key);
+            else
+                ws->shown_frames.erase(key);
         }
-        ImGui::PopID();
-    }
+        ImGui::SameLine();
+        const bool selected =
+          ws->element && ws->element->elemtype == type && mjs_getId(ws->element) == i;
+        if (selected) push_selected_colors();
+        if (ImGui::Selectable(name.c_str(), selected)) select_element(ws, type, i);
+        if (selected) ImGui::PopStyleColor(kSelectedColors);
+    });
 }
 
 // Within margin of either limit, as a part of the range; a joint without limits (+-inf) never is.
@@ -2445,28 +2357,16 @@ static void recording_gui(WindowState *ws, Commands *cmd)
     const mjModel *m = ws->model.get();
     ImGui::BeginDisabled(ws->recording);
     ImGui::InputText("File", ws->record_path, sizeof(ws->record_path));
-    std::string camera = ws->record_camera == kRecordCurrent    ? "Current"
-                         : ws->record_camera == kRecordFree     ? "Free"
-                         : ws->record_camera == kRecordTracking ? "Tracking"
-                                                                : "";
-    if (ws->record_camera >= kRecordFixed) {
-        const char *name = mj_id2name(m, mjOBJ_CAMERA, ws->record_camera - kRecordFixed);
-        camera = name ? name : "camera " + std::to_string(ws->record_camera - kRecordFixed);
-    }
-    if (ImGui::BeginCombo("Camera", camera.c_str())) {
+    const auto label = [m](int c) {
+        return c == kRecordCurrent    ? "Current"
+               : c == kRecordFree     ? "Free"
+               : c == kRecordTracking ? "Tracking"
+                                      : camera_name(m, c - kRecordFixed);
+    };
+    if (ImGui::BeginCombo("Camera", label(ws->record_camera).c_str())) {
         for (int c = 0; c < kRecordFixed + m->ncam; ++c) {
-            std::string label = c == kRecordCurrent    ? "Current"
-                                : c == kRecordFree     ? "Free"
-                                : c == kRecordTracking ? "Tracking"
-                                                       : "";
-            if (c >= kRecordFixed) {
-                const char *name = mj_id2name(m, mjOBJ_CAMERA, c - kRecordFixed);
-                label            = name ? name : "camera " + std::to_string(c - kRecordFixed);
-            }
-            if (ImGui::Selectable(
-                  (label + "##rec_cam_" + std::to_string(c)).c_str(), c == ws->record_camera
-                ))
-                ws->record_camera = c;
+            const std::string id = label(c) + "##rec_cam_" + std::to_string(c);
+            if (ImGui::Selectable(id.c_str(), c == ws->record_camera)) ws->record_camera = c;
         }
         ImGui::EndCombo();
     }
@@ -2535,7 +2435,7 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
         --ws->frame_pending;
     }
 
-    main_menu_gui(ws, cmd, gfx);
+    main_menu_gui(ws, cmd);
 
     if (ws->toolbar) {
         if (ImGui::Begin("ToolBar")) toolbar_gui(ws, cmd);
@@ -2668,10 +2568,8 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
     const float view_min = ws->min_panel_width * ImGui::GetFontSize();
     for (auto view = ws->camera_views.begin(); view != ws->camera_views.end();) {
         bool              open = true;
-        const char       *name = mj_id2name(m, mjOBJ_CAMERA, view->pip.camera);
         const std::string title =
-          std::string(name ? name : "Camera " + std::to_string(view->pip.camera)) + "###camera_view"
-          + std::to_string(view->id);
+          camera_name(m, view->pip.camera) + "###camera_view" + std::to_string(view->id);
         dock_beside_inspector();
         // Floating once pulled out of the dock, where the constraint applies (docked, the panel
         // width does).
@@ -2720,11 +2618,11 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
 
     // The speed is measured on the Env's thread, which does the stepping; -1 until it is.
     if (!ws->paused() && ws->speed_measured >= 0.0) {
-        const float desired  = ws->step_control.GetSpeed();
-        const float measured = static_cast<float>(ws->speed_measured);
-        if (desired != 100.0f || std::abs(measured - desired) > 0.1f * desired) {
-            char       label[30];
-            const bool misaligned = std::abs(measured - desired) > 0.1f * desired;
+        const float desired    = ws->step_control.GetSpeed();
+        const float measured   = static_cast<float>(ws->speed_measured);
+        const bool  misaligned = std::abs(measured - desired) > 0.1f * desired;
+        if (desired != 100.0f || misaligned) {
+            char label[30];
             if (misaligned)
                 std::snprintf(label, sizeof(label), "%g%% (%-4.1f%%)", desired, measured);
             else
@@ -2753,44 +2651,19 @@ static void build_gui(WindowState *ws, Commands *cmd, const Gfx &gfx)
 
     file_dialog_gui(ws, cmd, gfx);
 
-    if (mjrfScene *scene = gfx.renderer->GetScene("scene")) {
-        if (ImGui::BeginMainMenuBar()) {
-            if (ImGui::BeginMenu("Plugins")) {
-                if (ImGui::MenuItem("Filament", "", ws->filament_editor))
-                    ws->filament_editor = !ws->filament_editor;
-                ImGui::EndMenu();
-            }
-            ImGui::EndMainMenuBar();
+    if (ws->filament_editor) {
+        if (ImGui::Begin("Filament", &ws->filament_editor)) {
+            // libmujoco_filament holds an ImGui of its own, which takes this one's context.
+            ImGuiMemAllocFunc alloc     = nullptr;
+            ImGuiMemFreeFunc  release   = nullptr;
+            void             *user_data = nullptr;
+            ImGui::GetAllocatorFunctions(&alloc, &release, &user_data);
+            mujoco::DrawSceneEditor(
+              gfx.renderer->GetScene("scene"), ImGui::GetCurrentContext(), alloc, release, user_data
+            );
         }
-        if (ws->filament_editor) {
-            if (ImGui::Begin("Filament", &ws->filament_editor)) {
-                // libmujoco_filament holds an ImGui of its own, which takes this one's context.
-                ImGuiMemAllocFunc alloc     = nullptr;
-                ImGuiMemFreeFunc  release   = nullptr;
-                void             *user_data = nullptr;
-                ImGui::GetAllocatorFunctions(&alloc, &release, &user_data);
-                mujoco::DrawSceneEditor(
-                  scene, ImGui::GetCurrentContext(), alloc, release, user_data
-                );
-            }
-            ImGui::End();
-        }
+        ImGui::End();
     }
-    studio::ForEachPlugin<studio::GuiPlugin>([](studio::GuiPlugin *plugin) {
-        if (!plugin->update) return;
-        if (ImGui::BeginMainMenuBar()) {
-            if (ImGui::BeginMenu("Plugins")) {
-                if (ImGui::MenuItem(plugin->name, "", plugin->active))
-                    plugin->active = !plugin->active;
-                ImGui::EndMenu();
-            }
-            ImGui::EndMainMenuBar();
-        }
-        if (plugin->active) {
-            if (ImGui::Begin(plugin->name, &plugin->active)) plugin->update(plugin);
-            ImGui::End();
-        }
-    });
 
     ImGuiIO &io = ImGui::GetIO();
     if (io.WantSaveIniSettings) {
@@ -2892,15 +2765,7 @@ static void render(WindowState *ws, const Gfx &gfx)
         0, 0, gfx.window->GetDrawableWidth(), gfx.window->GetDrawableHeight()
     };
     if (ws->scene) {
-        ws->plugin_scene.ngeom = 0;
-        studio::ForEachPlugin<studio::ScenePlugin>([&](studio::ScenePlugin *plugin) {
-            if (plugin->enhance_scene)
-                plugin->enhance_scene(plugin, ws->model.get(), ws->data.get(), &ws->plugin_scene);
-        });
         std::vector<mjvGeom> extra = ws->overlays;
-        extra.insert(
-          extra.end(), ws->plugin_scene.geoms, ws->plugin_scene.geoms + ws->plugin_scene.ngeom
-        );
         add_frames(ws, &extra);
         add_limit_spheres(ws, &extra);
         add_manipulability(ws, &extra);
@@ -3047,7 +2912,6 @@ static void window_main(ViewerImpl *impl)
     ws.record_fps            = settings.record_fps;
     mjv_defaultOption(&ws.opt);
     mjv_defaultPerturb(&ws.pert);
-    mjv_makeScene(nullptr, &ws.plugin_scene, settings.plugin_max_geoms);
     for (int i = 0; i < mjNRNDFLAG; ++i) ws.render_flags[i] = mjRNDSTRING[i][1][0] == '1';
     double realtime_factor = 1.0;
     {
@@ -3109,24 +2973,7 @@ static void window_main(ViewerImpl *impl)
         Commands                         &out = impl->commands;
         if (impl->window_gen != ws.model_gen) out.drop_model_edits();
         impl->window_gen = ws.model_gen;
-        if (cmd.realtime_factor) out.realtime_factor = cmd.realtime_factor;
-        if (cmd.reset) {
-            out.reset    = true;
-            out.keyframe = cmd.keyframe;
-        }
-        out.reload = out.reload || cmd.reload;
-        out.single = out.single || cmd.single;
-        if (cmd.history_index) out.history_index = cmd.history_index;
-        if (cmd.save_keyframe) out.save_keyframe = cmd.save_keyframe;
-        if (cmd.nthread) out.nthread = cmd.nthread;
-        if (cmd.noise) out.noise = cmd.noise;
-        if (cmd.state) out.state = std::move(cmd.state);
-        out.ctrl.insert(out.ctrl.end(), cmd.ctrl.begin(), cmd.ctrl.end());
-        out.eq_active.insert(out.eq_active.end(), cmd.eq_active.begin(), cmd.eq_active.end());
-        if (cmd.opt) out.opt = cmd.opt;
-        if (cmd.visual) out.visual = cmd.visual;
-        if (cmd.record) out.record = cmd.record;
-        if (cmd.save_xml) out.save_xml = cmd.save_xml;
+        out.add(std::move(cmd));
         impl->paused  = ws.paused();
         impl->perturb = ws.pert;
         impl->camera  = ws.cam;
@@ -3139,7 +2986,6 @@ static void window_main(ViewerImpl *impl)
     ws.offscreen.scene.reset();
     ws.offscreen.renderer.reset();
     ws.data.reset();
-    mjv_freeScene(&ws.plugin_scene);
     // As Studio's App on exit: ImGui's autosave runs on a timer, so the last changes would be lost.
     studio::SaveSettings(ws.theme, ws.ini_path);
     ImPlot::DestroyContext();

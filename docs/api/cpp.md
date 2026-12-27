@@ -654,9 +654,9 @@ While paused, a drag moves a free body (or mocap body) to the drag target.
 The history behind Step Back/Fwd and the timeline scrubber is recorded on the thread that
 steps the `Env`; scrubbing pauses and loads that frame into `env.data`. Reload builds the
 scene again from its MJCF files and keeps the state. The Explorer shows a read-only copy of
-the scene's `mjSpec`. Open Model, Unload, the spec Editor and the graphics-mode switch are
-disabled, because the `Env` owns the model. The wrapper adds an `Equality` section to the
-Inspector and, to the Options panel, `Robots` (each robot's name and active control mode,
+the scene's `mjSpec`. Studio's Open Model, Unload, spec Editor, graphics-mode switch and GUI
+plugins are left out, because the `Env` owns the model. The wrapper adds an `Equality` section to
+the Inspector and, to the Options panel, `Robots` (each robot's name and active control mode,
 read-only, and each joint's position between its limits), `Frames` (checkboxes that draw body and site frames, under a name filter),
 `Perturb` and `Recording`. The Explorer's Data tab starts with a `Frame` choice (world, or any
 body or site, as RViz's Fixed Frame) and the element's `Pose` in it: `pos` [m], `quat_xyzw`
@@ -678,7 +678,6 @@ the whole scene in the part of the window the panels leave free.
 | `record_path`, `record_resolution`, `record_fps` | `recording.mp4`, `R720p`, `30` | the Recording panel's starting values |
 | `framing_frames` | `5` | frames the start camera is re-fitted while the layout settles |
 | `speed_window` | `0.5` | measured speed: sim time over this much wall time [s] |
-| `plugin_max_geoms` | `2000` | geoms Studio's ScenePlugins may add per frame |
 | `joint_limit_margin` | `0.05` | part of a joint's range counted as near a limit (0..0.5): its bar in the Robots section turns red |
 | `joint_limit_highlight` | `true` | a translucent red sphere (half `stat.meansize` across) on each robot joint within `joint_limit_margin` of a limit; window and camera views only (never in recordings); the Robots section toggles it |
 | `manipulability_ellipsoid` | `false` | each robot's TCP velocity ellipsoid at its TCP (window and camera views only); the Robots section toggles it |

@@ -51,7 +51,6 @@ struct Viewer
     int             record_fps        = 30;
     int    framing_frames     = 5; // frames the start camera is re-fitted while the layout settles
     double speed_window       = 0.5;  // the measured speed is sim time over this much wall time [s]
-    int    plugin_max_geoms   = 2000; // geoms Studio's ScenePlugins may add per frame
     double joint_limit_margin = 0.05; // part of a joint's range counted as near a limit (0..0.5)
     bool   joint_limit_highlight    = true;  // red sphere on a joint near a limit (window only)
     bool   manipulability_ellipsoid = false; // TCP velocity ellipsoid per robot (window only)
