@@ -21,9 +21,9 @@ namespace fs = std::filesystem;
 static mj_kdl::SceneSpec bare_scene()
 {
     mj_kdl::SceneSpec sc;
-    sc.timestep   = 0.002;
-    sc.add_floor  = false;
-    sc.add_skybox = false;
+    sc.timestep  = 0.001;
+    sc.gravity  = {0.0, 0.0, -9.81};
+    sc.use_stage = false;
     return sc;
 }
 
@@ -370,10 +370,4 @@ TEST(AttachToFrame, ARobotStandsOnAnObjectsNamedFrame)
     KDL::Frame world_T_base;
     ASSERT_TRUE(mj_kdl::get_body_frame(&env, "base_link", &world_T_base));
     EXPECT_TRUE(KDL::Equal(world_T_base.p, KDL::Vector(2.0, 0.15, 0.2), 1e-9));
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

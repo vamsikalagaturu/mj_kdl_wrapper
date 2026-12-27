@@ -35,9 +35,9 @@ class DualArmTest : public testing::Test
 
         // arm1 at x = -0.5 m facing +X; arm2 at x = +0.5 m turned 180 deg about Z, prefixed "r2_".
         mj_kdl::SceneSpec scene;
-        scene.timestep   = 0.002;
-        scene.add_floor  = true;
-        scene.add_skybox = false;
+        scene.timestep  = 0.001;
+        scene.gravity  = {0.0, 0.0, -9.81};
+        scene.use_stage = true;
         mj_kdl::RobotSpec left, right;
         left.path     = mjcf;
         left.pos[0]   = -0.5;
@@ -111,10 +111,4 @@ TEST_F(DualArmTest, DualArmDrift)
     // Measured drift: 3e-18 m.
     EXPECT_LE((ex::tcp_frame(fk1, arm1).p - ee_init.p).Norm(), 1e-6);
     EXPECT_LE((ex::tcp_frame(fk2, arm2).p - ee_init.p).Norm(), 1e-6);
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

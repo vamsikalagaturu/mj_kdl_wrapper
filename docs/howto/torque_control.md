@@ -266,9 +266,9 @@ the task directions.
    and a Jacobian) gives the same torque without RNEA.
 
 ```cpp
-KDL::Twist root_acc(KDL::Vector(0.0, 0.0, -scene.gravity_z), KDL::Vector::Zero());
+KDL::Twist root_acc(-KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]), KDL::Vector::Zero());
 KDL::ChainHdSolver_Vereshchagin achd(robot.chain, root_acc, nc);
-KDL::ChainIdSolver_RNE rnea(robot.chain, KDL::Vector(0.0, 0.0, scene.gravity_z));
+KDL::ChainIdSolver_RNE rnea(robot.chain, KDL::Vector(scene.gravity[0], scene.gravity[1], scene.gravity[2]));
 
 KDL::JntArray qdd(n), ff_tau(n), constraint_tau(n), tau_cmd(n);
 KDL::Wrenches f_ext_achd(ns, KDL::Wrench::Zero());

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 
 include(cmake/Versions.cmake)
 
@@ -14,51 +14,35 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
 
-# The downloaded MuJoCo release and the installed bundled models are cached here.
+# The installed bundled models are cached here.
 if(DEFINED ENV{XDG_CACHE_HOME} AND NOT "$ENV{XDG_CACHE_HOME}" STREQUAL "")
     set(_MJ_KDL_CACHE_ROOT "$ENV{XDG_CACHE_HOME}/mj_kdl_wrapper")
 elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
     set(_MJ_KDL_CACHE_ROOT "$ENV{HOME}/.cache/mj_kdl_wrapper")
 endif()
-set(MJ_KDL_MUJOCO_DEFAULT_DIR "")
-if(_MJ_KDL_CACHE_ROOT)
-    set(MJ_KDL_MUJOCO_DEFAULT_DIR "${_MJ_KDL_CACHE_ROOT}/mujoco-${MJ_KDL_MUJOCO_VERSION}")
-endif()
 
-# MuJoCo: downloaded into the cache by default. Point MJ_KDL_MUJOCO_DIR at an
-# existing install to use that instead (no system paths are searched).
-option(
-  MJ_KDL_FETCH_MUJOCO
-  "Download the supported MuJoCo release if MJ_KDL_MUJOCO_DIR is not available"
-  ON
+# The checkout `vcs import < mj_kdl_wrapper.repos` places here. Render and the viewer compile its
+# C++ renderer and Studio sources, which the release archive leaves out; the core needs none.
+set(
+  MJ_KDL_MUJOCO_DIR "${CMAKE_SOURCE_DIR}/third_party/mujoco"
+  CACHE PATH
+  "MuJoCo source checkout"
 )
-set(MJ_KDL_MUJOCO_URL "" CACHE STRING "Override MuJoCo release archive URL")
 
-# Orocos KDL is always the secorolab fork built from source - it is the only KDL this
-# project uses; no system liborocos-kdl is ever consulted. `vcs import <
-# mj_kdl_wrapper.repos` checks it out at the default location.
+# Only the secorolab fork is used; a system liborocos-kdl never is.
 set(
   MJ_KDL_OROCOS_KDL_DIR "${CMAKE_SOURCE_DIR}/third_party/orocos_kinematics_dynamics"
   CACHE PATH
   "Orocos KDL fork source checkout"
 )
-# Consume an already-installed Orocos KDL prefix instead of building the fork.
-# Intended for ROS 2 / colcon, where the secorolab fork is a workspace package
-# and a single shared liborocos-kdl (and PyKDL) must be used everywhere to avoid
-# loading two copies with the same SONAME in one process. When set, no
-# ExternalProject build runs and nothing is bundled; the prefix must contain the
-# secorolab fork. Takes precedence over MJ_KDL_OROCOS_KDL_DIR.
+# For colcon: one shared liborocos-kdl and PyKDL per process, never two copies with the same
+# SONAME. The prefix must hold the secorolab fork; overrides MJ_KDL_OROCOS_KDL_DIR.
 set(
   MJ_KDL_OROCOS_KDL_INSTALL_DIR ""
   CACHE PATH
   "Pre-installed Orocos KDL prefix to consume (skips building/bundling the fork)"
 )
-# Consume an Orocos KDL provided as a CMake package on CMAKE_PREFIX_PATH via
-# find_package(orocos_kdl). This is the natural way to share one KDL across a
-# workspace - a colcon overlay (the fork built as the orocos_kdl package) or any
-# prefix on CMAKE_PREFIX_PATH where the secorolab fork is installed. When ON, no
-# ExternalProject build runs and nothing is bundled. The found package MUST be the
-# secorolab fork, not a stock distro KDL. Takes precedence over
+# The found package must be the secorolab fork, not a stock distro KDL. Overrides
 # MJ_KDL_OROCOS_KDL_INSTALL_DIR and the in-tree build.
 option(
   MJ_KDL_OROCOS_KDL_FROM_PACKAGE
@@ -66,149 +50,191 @@ option(
   OFF
 )
 
-# MuJoCo - default to the user cache, override with -DMJ_KDL_MUJOCO_DIR=...
-if(NOT DEFINED CACHE{MJ_KDL_MUJOCO_DIR} AND NOT MJ_KDL_MUJOCO_DEFAULT_DIR)
-    message(FATAL_ERROR "Set XDG_CACHE_HOME or HOME for the default MuJoCo cache, "
-      "or pass MJ_KDL_MUJOCO_DIR explicitly.")
+# AUTO builds a component when the system libraries it needs are found (render needs none); the
+# viewer needs render.
+set(MJ_KDL_WITH_RENDER "AUTO" CACHE STRING "Build the render target: AUTO, ON, or OFF")
+set_property(CACHE MJ_KDL_WITH_RENDER PROPERTY STRINGS AUTO ON OFF)
+set(MJ_KDL_WITH_VIEWER "AUTO" CACHE STRING "Build the viewer target: AUTO, ON, or OFF")
+set_property(CACHE MJ_KDL_WITH_VIEWER PROPERTY STRINGS AUTO ON OFF)
+
+set(MJ_KDL_RENDER_ENABLED ON)
+if(MJ_KDL_WITH_RENDER STREQUAL "OFF")
+    set(MJ_KDL_RENDER_ENABLED OFF)
 endif()
-set(MJ_KDL_MUJOCO_DIR "${MJ_KDL_MUJOCO_DEFAULT_DIR}" CACHE PATH "MuJoCo install location")
-if(MJ_KDL_FETCH_MUJOCO AND NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/include/mujoco/mujoco.h")
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        message(FATAL_ERROR
-          "Automatic MuJoCo download is currently supported on Linux only. "
-          "Set MJ_KDL_MUJOCO_DIR to an existing MuJoCo ${MJ_KDL_MUJOCO_VERSION} install.")
+
+set(MJ_KDL_VIEWER_ENABLED OFF)
+if(NOT MJ_KDL_WITH_VIEWER STREQUAL "OFF")
+    if(MJ_KDL_WITH_VIEWER STREQUAL "ON" AND NOT MJ_KDL_RENDER_ENABLED)
+        message(FATAL_ERROR "MJ_KDL_WITH_VIEWER=ON needs the render target (MJ_KDL_WITH_RENDER)")
     endif()
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-        set(_mj_kdl_mujoco_platform "linux-x86_64")
+    # SDL2, linked statically, opens its window through X11.
+    if(MJ_KDL_WITH_VIEWER STREQUAL "AUTO")
+        find_package(X11 QUIET)
     else()
-        message(FATAL_ERROR
-          "Automatic MuJoCo download does not support ${CMAKE_SYSTEM_PROCESSOR}. "
-          "Set MJ_KDL_MUJOCO_DIR to an existing MuJoCo ${MJ_KDL_MUJOCO_VERSION} install.")
+        find_package(X11 REQUIRED)
     endif()
-    set(
-      _mj_kdl_mujoco_default_url
-      "https://github.com/google-deepmind/mujoco/releases/download/${MJ_KDL_MUJOCO_VERSION}/mujoco-${MJ_KDL_MUJOCO_VERSION}-${_mj_kdl_mujoco_platform}.tar.gz"
+    if(X11_FOUND AND MJ_KDL_RENDER_ENABLED)
+        set(MJ_KDL_VIEWER_ENABLED ON)
+    endif()
+endif()
+message(STATUS "render : ${MJ_KDL_RENDER_ENABLED} (MJ_KDL_WITH_RENDER=${MJ_KDL_WITH_RENDER})")
+message(STATUS "viewer : ${MJ_KDL_VIEWER_ENABLED} (MJ_KDL_WITH_VIEWER=${MJ_KDL_WITH_VIEWER})")
+
+include(FetchContent)
+# SDL2 and webp take their options from plain variables.
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+# MuJoCo's release archive: libmujoco, the Filament renderer, headers, plugins and assets.
+# FETCHCONTENT_SOURCE_DIR_MUJOCO_RELEASE names an unpacked one to use instead of the download.
+# A wheel links it too and loads the same libraries from the mujoco package ($ORIGIN/../mujoco).
+if(NOT DEFINED MJ_KDL_MUJOCO_SHA256_${CMAKE_SYSTEM_PROCESSOR})
+    message(FATAL_ERROR "MuJoCo publishes no Linux release for ${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+set(_mj_kdl_mujoco_url "https://github.com/google-deepmind/mujoco/releases/download")
+string(APPEND _mj_kdl_mujoco_url "/${MJ_KDL_MUJOCO_VERSION}/mujoco-${MJ_KDL_MUJOCO_VERSION}")
+string(APPEND _mj_kdl_mujoco_url "-linux-${CMAKE_SYSTEM_PROCESSOR}.tar.gz")
+FetchContent_Declare(mujoco_release
+  URL      "${_mj_kdl_mujoco_url}"
+  URL_HASH "SHA256=${MJ_KDL_MUJOCO_SHA256_${CMAKE_SYSTEM_PROCESSOR}}"
+)
+FetchContent_MakeAvailable(mujoco_release)
+
+set(MUJOCO_LIB_DIR "${mujoco_release_SOURCE_DIR}/lib")
+set(MJ_KDL_MUJOCO_PLUGIN_DIR "${mujoco_release_SOURCE_DIR}/bin/mujoco_plugin")
+set(_MJ_KDL_MUJOCO_LIB "${MUJOCO_LIB_DIR}/libmujoco.so.${MJ_KDL_MUJOCO_VERSION}")
+if(NOT EXISTS "${_MJ_KDL_MUJOCO_LIB}")
+    message(FATAL_ERROR "No MuJoCo ${MJ_KDL_MUJOCO_VERSION} at ${mujoco_release_SOURCE_DIR}")
+endif()
+add_library(mujoco::mujoco SHARED IMPORTED GLOBAL)
+set_target_properties(mujoco::mujoco PROPERTIES
+  IMPORTED_LOCATION "${_MJ_KDL_MUJOCO_LIB}"
+  IMPORTED_SONAME "libmujoco.so.${MJ_KDL_MUJOCO_VERSION}"
+  INTERFACE_INCLUDE_DIRECTORIES "${mujoco_release_SOURCE_DIR}/include"
+)
+message(STATUS "MuJoCo : ${mujoco_release_SOURCE_DIR}")
+
+if(MJ_KDL_RENDER_ENABLED)
+    if(NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+          "No MuJoCo source at ${MJ_KDL_MUJOCO_DIR}. Run 'vcs import < mj_kdl_wrapper.repos', "
+          "point MJ_KDL_MUJOCO_DIR at a MuJoCo ${MJ_KDL_MUJOCO_VERSION} checkout, or build the "
+          "core only with -DMJ_KDL_WITH_RENDER=OFF -DMJ_KDL_WITH_VIEWER=OFF.")
+    endif()
+    file(STRINGS "${MJ_KDL_MUJOCO_DIR}/include/mujoco/mujoco.h" MUJOCO_VERSION_HEADER_LINE
+         REGEX "^#define mjVERSION_HEADER ")
+    string(REGEX REPLACE ".*mjVERSION_HEADER +([0-9]+).*" "\\1" MUJOCO_VERSION_HEADER
+           "${MUJOCO_VERSION_HEADER_LINE}")
+    if(NOT MUJOCO_VERSION_HEADER STREQUAL "${MJ_KDL_MUJOCO_VERSION_HEADER}")
+        message(FATAL_ERROR
+          "mj_kdl_wrapper requires MuJoCo ${MJ_KDL_MUJOCO_VERSION} "
+          "(mjVERSION_HEADER ${MJ_KDL_MUJOCO_VERSION_HEADER}), but found "
+          "${MUJOCO_VERSION_HEADER} at ${MJ_KDL_MUJOCO_DIR}. "
+          "Run 'vcs import < mj_kdl_wrapper.repos'.")
+    endif()
+
+    add_library(mujoco::filament SHARED IMPORTED GLOBAL)
+    set_target_properties(mujoco::filament PROPERTIES
+      IMPORTED_LOCATION "${MUJOCO_LIB_DIR}/libmujoco_filament.so"
+      INTERFACE_LINK_LIBRARIES mujoco::mujoco
     )
-    if(NOT MJ_KDL_MUJOCO_URL)
-        set(
-          MJ_KDL_MUJOCO_URL
-          "${_mj_kdl_mujoco_default_url}"
-          CACHE STRING
-          "Override MuJoCo release archive URL"
-          FORCE
+
+    # libmujoco_filament and MuJoCo's Python modules hold classes of the same names as the static
+    # libraries below, built with another C++ library; render and the viewer link with this to
+    # keep theirs inside, or the loader could mix the two.
+    set(_MJ_KDL_HIDE_STATIC "LINKER:--exclude-libs,ALL")
+
+    file(GLOB _mj_kdl_renderer_sources "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/*.cc")
+    list(FILTER _mj_kdl_renderer_sources EXCLUDE REGEX "/imgui_bridge\\.cc$")
+    add_library(mj_kdl_mujoco_renderer STATIC ${_mj_kdl_renderer_sources})
+    set_target_properties(mj_kdl_mujoco_renderer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(mj_kdl_mujoco_renderer SYSTEM PUBLIC "${MJ_KDL_MUJOCO_DIR}/src")
+    target_link_libraries(mj_kdl_mujoco_renderer PUBLIC mujoco::filament)
+endif()
+
+if(MJ_KDL_VIEWER_ENABLED)
+    # At the commits MuJoCo pins: libmujoco_filament's ImGui draws in the viewer's context, so
+    # the two must be the same version.
+    foreach(_dep dear_imgui:ocornut/imgui implot:epezent/implot sdl2:libsdl-org/SDL
+            libwebp:webmproject/libwebp)
+        string(REPLACE ":" ";" _dep "${_dep}")
+        list(GET _dep 0 _name)
+        list(GET _dep 1 _repo)
+        file(READ "${MJ_KDL_MUJOCO_DIR}/cmake/third_party_deps/${_name}.cmake" _pin)
+        if(NOT _pin MATCHES "set\\(MUJOCO_DEP_VERSION_${_name}[ \n]+([^ \n]+)")
+            message(FATAL_ERROR "No ${_name} version in MuJoCo ${MJ_KDL_MUJOCO_VERSION}")
+        endif()
+        # SOURCE_SUBDIR names nothing, so this only downloads; add_subdirectory() below adds the
+        # ones with a CMake project, without their install rules.
+        FetchContent_Declare(${_name}
+          URL           "https://github.com/${_repo}/archive/${CMAKE_MATCH_1}.tar.gz"
+          SOURCE_SUBDIR none
         )
-    endif()
-    # Only the default archive has a known hash; an overridden URL is the user's to vouch for.
-    set(_mj_kdl_mujoco_hash)
-    if(MJ_KDL_MUJOCO_URL STREQUAL _mj_kdl_mujoco_default_url)
-        set(_mj_kdl_mujoco_hash URL_HASH "SHA256=${MJ_KDL_MUJOCO_SHA256}")
-    endif()
-    include(FetchContent)
-    if(POLICY CMP0135)
-      cmake_policy(SET CMP0135 NEW)
-    endif()
-    message(STATUS "MuJoCo : fetching ${MJ_KDL_MUJOCO_URL}")
-    # Download-only: SOURCE_SUBDIR names a path with no CMakeLists.txt, so
-    # FetchContent_MakeAvailable populates the archive without add_subdirectory.
-    FetchContent_Declare(
-      mujoco_release
-      URL "${MJ_KDL_MUJOCO_URL}"
-      ${_mj_kdl_mujoco_hash}
-      SOURCE_DIR "${MJ_KDL_MUJOCO_DIR}"
-      SOURCE_SUBDIR _mj_kdl_no_configure
+        FetchContent_MakeAvailable(${_name})
+    endforeach()
+
+    function(mj_kdl_add_viewer_dependencies)
+        set(CMAKE_POLICY_VERSION_MINIMUM 3.16)
+        set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+        set(BUILD_SHARED_LIBS OFF)
+        set(SDL_SHARED OFF)
+        set(SDL_STATIC ON)
+        set(SDL_TEST OFF)
+        set(SDL_AUDIO OFF)
+        add_subdirectory("${sdl2_SOURCE_DIR}" "${sdl2_BINARY_DIR}" EXCLUDE_FROM_ALL)
+        add_subdirectory("${libwebp_SOURCE_DIR}" "${libwebp_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    endfunction()
+    mj_kdl_add_viewer_dependencies()
+
+    set(_mj_kdl_studio_sources)
+    foreach(_dir hal io render sim ux)
+        file(GLOB _sources "${MJ_KDL_MUJOCO_DIR}/studio/${_dir}/*.cc")
+        list(APPEND _mj_kdl_studio_sources ${_sources})
+    endforeach()
+    # Linux takes the zenity file dialog. A plugin registers itself from a static initialiser, which
+    # the linker drops from a static library. src/studio_gui_spec.cpp includes gui_spec.cc.
+    list(FILTER _mj_kdl_studio_sources EXCLUDE
+      REGEX "(_test|_win|/file_dialog|/object_launcher_plugin|/gui_spec)\\.cc$")
+    add_library(mj_kdl_mujoco_studio STATIC
+      ${_mj_kdl_studio_sources}
+      src/studio_gui_spec.cpp
+      "${MJ_KDL_MUJOCO_DIR}/src/render/filament/support/imgui_bridge.cc"
+      "${dear_imgui_SOURCE_DIR}/imgui.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_demo.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_draw.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_tables.cpp"
+      "${dear_imgui_SOURCE_DIR}/imgui_widgets.cpp"
+      "${dear_imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp"
+      "${dear_imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp"
+      "${implot_SOURCE_DIR}/implot.cpp"
+      "${implot_SOURCE_DIR}/implot_demo.cpp"
+      "${implot_SOURCE_DIR}/implot_items.cpp"
     )
-    FetchContent_MakeAvailable(mujoco_release)
-    set(MJ_KDL_MUJOCO_DIR "${mujoco_release_SOURCE_DIR}" CACHE PATH "MuJoCo install location" FORCE)
-endif()
-if(NOT EXISTS "${MJ_KDL_MUJOCO_DIR}/include/mujoco/mujoco.h")
-    message(FATAL_ERROR
-      "MuJoCo ${MJ_KDL_MUJOCO_VERSION} was not found at ${MJ_KDL_MUJOCO_DIR}. "
-      "Set MJ_KDL_MUJOCO_DIR to an existing install, or set MJ_KDL_FETCH_MUJOCO=ON "
-      "to download it into the cache.")
-endif()
-find_path(MUJOCO_INCLUDE_DIR mujoco/mujoco.h
-          PATHS "${MJ_KDL_MUJOCO_DIR}/include"
-          NO_DEFAULT_PATH REQUIRED)
-file(STRINGS "${MUJOCO_INCLUDE_DIR}/mujoco/mujoco.h" MUJOCO_VERSION_HEADER_LINE
-     REGEX "^#define mjVERSION_HEADER ")
-string(REGEX REPLACE ".*mjVERSION_HEADER +([0-9]+).*" "\\1" MUJOCO_VERSION_HEADER
-       "${MUJOCO_VERSION_HEADER_LINE}")
-if(NOT MUJOCO_VERSION_HEADER STREQUAL "${MJ_KDL_MUJOCO_VERSION_HEADER}")
-    message(FATAL_ERROR
-      "mj_kdl_wrapper requires MuJoCo ${MJ_KDL_MUJOCO_VERSION} "
-      "(mjVERSION_HEADER ${MJ_KDL_MUJOCO_VERSION_HEADER}), "
-      "but found ${MUJOCO_VERSION_HEADER} at ${MUJOCO_INCLUDE_DIR}")
-endif()
-find_library(MUJOCO_LIBRARY mujoco
-             PATHS "${MJ_KDL_MUJOCO_DIR}/lib"
-             NO_DEFAULT_PATH REQUIRED)
-get_filename_component(MUJOCO_LIB_DIR "${MUJOCO_LIBRARY}" DIRECTORY)
-list(APPEND CMAKE_BUILD_RPATH "${MUJOCO_LIB_DIR}")
-message(STATUS "MuJoCo : ${MUJOCO_LIBRARY}")
-
-# For consumers wanting MuJoCo without the KDL, glfw and OpenGL that mj_kdl_wrapper brings.
-if(NOT TARGET mujoco::mujoco)
-    add_library(mujoco::mujoco SHARED IMPORTED GLOBAL)
-    set_target_properties(mujoco::mujoco PROPERTIES
-      IMPORTED_LOCATION "${MUJOCO_LIBRARY}"
-      INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_INCLUDE_DIR}")
+    set_target_properties(mj_kdl_mujoco_studio PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    # Before the release's own copies of the ImGui headers.
+    target_include_directories(mj_kdl_mujoco_studio SYSTEM BEFORE PUBLIC
+      "${MJ_KDL_MUJOCO_DIR}"
+      "${dear_imgui_SOURCE_DIR}"
+      "${implot_SOURCE_DIR}"
+    )
+    # webp writes Save Screenshot's file, as in Studio's own app.
+    target_link_libraries(mj_kdl_mujoco_studio PUBLIC
+      mj_kdl_mujoco_renderer SDL2::SDL2-static webp)
 endif()
 
-find_package(glfw3 REQUIRED)
-find_package(OpenGL REQUIRED)
-
-# EGL for headless video recording (VideoRecorder API)
-option(BUILD_RECORDER "Build headless EGL/ffmpeg video recorder support" ON)
-if(BUILD_RECORDER)
-    find_library(EGL_LIBRARY EGL)
-    if(EGL_LIBRARY)
-        message(STATUS "EGL    : ${EGL_LIBRARY} (VideoRecorder enabled)")
-    else()
-        message(WARNING "EGL library not found; VideoRecorder will be a no-op stub")
-        set(BUILD_RECORDER OFF)
-    endif()
-endif()
-
-# Build the pinned secorolab Orocos KDL fork at build time via ExternalProject
-# (download + configure + build + install). This is the ONLY KDL the project uses;
-# no system liborocos-kdl is ever consulted. The wrapper consumes it through an
-# IMPORTED target and PyKDL (built later) consumes its install prefix.
 include(ExternalProject)
 # KDL's public headers include <Eigen/Core>, whichever KDL is used.
 find_package(Eigen3 REQUIRED NO_MODULE)
-# TRUE only when this build compiles and installs its own copy of the fork. The
-# consume-from-elsewhere branches leave it FALSE, which switches off PyKDL
-# building, KDL bundling, and the self-contained install of KDL.
+# TRUE only when the fork is built here; it gates building PyKDL and bundling and installing KDL.
 set(_MJ_KDL_BUILD_OROCOS_KDL FALSE)
 if(MJ_KDL_OROCOS_KDL_FROM_PACKAGE)
-  # Consume an Orocos KDL provided as a CMake package on CMAKE_PREFIX_PATH (a
-  # colcon overlay, or any prefix where the fork is installed). find_package
-  # creates the orocos-kdl imported target and sets orocos_kdl_INCLUDE_DIRS.
   find_package(orocos_kdl REQUIRED)
   set(orocos_kdl_LIBRARIES orocos-kdl)
-  set(orocos_kdl_DIR "found: orocos_kdl package")
-  message(STATUS "Orocos KDL: using found orocos_kdl package")
 elseif(MJ_KDL_OROCOS_KDL_INSTALL_DIR)
-  # Consume a pre-installed Orocos KDL (e.g. a colcon workspace overlay). No
-  # ExternalProject build, no bundling: a single shared liborocos-kdl is used by
-  # the wrapper and by any other package in the same workspace/process.
-  find_path(MJ_KDL_OROCOS_KDL_INCLUDE_DIR kdl/chain.hpp
-            PATHS "${MJ_KDL_OROCOS_KDL_INSTALL_DIR}/include"
-            NO_DEFAULT_PATH REQUIRED)
-  find_library(MJ_KDL_OROCOS_KDL_LIBRARY orocos-kdl
-               PATHS "${MJ_KDL_OROCOS_KDL_INSTALL_DIR}/lib"
-               NO_DEFAULT_PATH REQUIRED)
-  add_library(orocos-kdl SHARED IMPORTED GLOBAL)
-  set_target_properties(orocos-kdl PROPERTIES
-    IMPORTED_LOCATION "${MJ_KDL_OROCOS_KDL_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${MJ_KDL_OROCOS_KDL_INCLUDE_DIR}"
-    INTERFACE_LINK_LIBRARIES Eigen3::Eigen
-  )
-  get_target_property(_mj_kdl_eigen_inc Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
-  set(orocos_kdl_LIBRARIES    orocos-kdl)
-  set(orocos_kdl_INCLUDE_DIRS "${MJ_KDL_OROCOS_KDL_INCLUDE_DIR}" ${_mj_kdl_eigen_inc})
-  set(orocos_kdl_DIR          "installed: ${MJ_KDL_OROCOS_KDL_INSTALL_DIR}")
-  message(STATUS "Orocos KDL: using installed prefix ${MJ_KDL_OROCOS_KDL_INSTALL_DIR}")
+  find_package(orocos_kdl REQUIRED PATHS "${MJ_KDL_OROCOS_KDL_INSTALL_DIR}" NO_DEFAULT_PATH)
+  set(orocos_kdl_LIBRARIES orocos-kdl)
 else()
 set(_MJ_KDL_BUILD_OROCOS_KDL TRUE)
 set(_MJ_KDL_OROCOS_PREFIX "${CMAKE_BINARY_DIR}/orocos_kdl_install")
@@ -231,6 +257,9 @@ ExternalProject_Add(orocos_kdl_ep
     -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
     -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
+    -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+    # The Eigen of the wrapper: another one's types may be laid out differently.
+    -DEigen3_DIR=${Eigen3_DIR}
     -DENABLE_TESTS=OFF
     -DENABLE_EXAMPLES=OFF
     # Same flags as the wrapper: Eigen's allocation ABI in KDL's headers must match its library.
@@ -239,9 +268,7 @@ ExternalProject_Add(orocos_kdl_ep
     "-DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS}"
   BUILD_BYPRODUCTS "${_MJ_KDL_OROCOS_PREFIX}/lib/liborocos-kdl.so"
 )
-# IMPORTED target the wrapper links against. The install tree is produced by the
-# ExternalProject build step; create the include dir up front so the path
-# recorded on the target is valid at configure time.
+# The install tree appears only at build time; the target's include dir must exist at configure.
 file(MAKE_DIRECTORY "${_MJ_KDL_OROCOS_PREFIX}/include")
 add_library(orocos-kdl SHARED IMPORTED GLOBAL)
 set_target_properties(orocos-kdl PROPERTIES
@@ -260,107 +287,113 @@ message(STATUS "KDL inc: ${orocos_kdl_INCLUDE_DIRS}")
 message(STATUS "KDL cfg: ${orocos_kdl_DIR}")
 
 
-# ffmpeg-backed PNG writer used by the local Simulate UI screenshot path.
-set(MJ_SIM_DIR "${MJ_KDL_MUJOCO_DIR}/simulate")
-set(MJ_SIM_LOCAL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/simulate_ui")
-set(SIMULATE_UI_SOURCES
-  ${MJ_SIM_LOCAL_DIR}/simulate.cc
-  ${MJ_SIM_DIR}/glfw_adapter.cc
-  ${MJ_SIM_DIR}/glfw_dispatch.cc
-  ${MJ_SIM_DIR}/platform_ui_adapter.cc
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/image_io.cpp
-)
-message(STATUS "image_io: using ffmpeg-backed PNG writer for UI screenshots")
+# The default stage is compiled in, so a scene needs no file at run time (installed, wheel).
+set(_mj_kdl_stage_xml "${CMAKE_CURRENT_SOURCE_DIR}/assets/stage/default.xml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mj_kdl_stage_xml}")
+file(READ "${_mj_kdl_stage_xml}" _mj_kdl_stage)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp.tmp"
+  "namespace mj_kdl {\nextern const char *const kDefaultStageXml;\n"
+  "const char *const kDefaultStageXml = R\"mjkdl(${_mj_kdl_stage})mjkdl\";\n}\n")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp.tmp"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp" COPYONLY)
 
-# Optional viewer UI sections (hidden by default)
-option(SHOW_EQUALITY_PANEL "Show the Equality UI section in the viewer" OFF)
-option(SHOW_GROUP_PANEL    "Show the Group-enable UI section in the viewer" OFF)
+configure_file(cmake/version.hpp.in
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mj_kdl_wrapper/version.hpp" @ONLY)
 
-add_library(mujoco_simulate_ui STATIC ${SIMULATE_UI_SOURCES})
-target_include_directories(mujoco_simulate_ui PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/include
-  ${MJ_SIM_LOCAL_DIR}
-  ${MJ_SIM_DIR}
-  ${MUJOCO_INCLUDE_DIR}
+# mj_kdl::version(), regenerated at every build so a commit since configuring shows in it.
+set(MJ_KDL_VERSION_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/version.cpp")
+add_custom_target(mj_kdl_build_version
+  COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+          -DVERSION=${PROJECT_VERSION} -DOUTPUT=${MJ_KDL_VERSION_SOURCE}
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildVersion.cmake"
+  BYPRODUCTS "${MJ_KDL_VERSION_SOURCE}"
+  COMMENT "mj_kdl_wrapper version"
+  VERBATIM
 )
-target_link_libraries(mujoco_simulate_ui PUBLIC
-  mujoco::mujoco
-  glfw
-  OpenGL::GL
-)
-target_compile_options(mujoco_simulate_ui PRIVATE -w)
-if(SHOW_EQUALITY_PANEL)
-  target_compile_definitions(mujoco_simulate_ui PRIVATE MJ_KDL_SHOW_EQUALITY)
-endif()
-if(SHOW_GROUP_PANEL)
-  target_compile_definitions(mujoco_simulate_ui PRIVATE MJ_KDL_SHOW_GROUP)
-endif()
-set_target_properties(mujoco_simulate_ui PROPERTIES
-  CXX_STANDARD 20 POSITION_INDEPENDENT_CODE ON)
 
-# Library
 add_library(mj_kdl_wrapper SHARED
   src/mj_kdl_wrapper.cpp
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/default_stage.cpp"
+  "${MJ_KDL_VERSION_SOURCE}"
 )
+add_dependencies(mj_kdl_wrapper mj_kdl_build_version)
 
 target_include_directories(mj_kdl_wrapper PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/include>
   $<INSTALL_INTERFACE:include>
 )
-target_include_directories(mj_kdl_wrapper PRIVATE
-  ${MJ_SIM_LOCAL_DIR}
-  ${MJ_SIM_DIR}
-)
 
+# The installed package config recreates mujoco::mujoco, which cannot travel in the export.
 target_link_libraries(mj_kdl_wrapper PUBLIC
-  mujoco::mujoco
-  glfw
-  OpenGL::GL
+  $<BUILD_INTERFACE:mujoco::mujoco>
+  $<INSTALL_INTERFACE:mujoco::mujoco>
   ${orocos_kdl_LIBRARIES}
   # The installed fork's orocos-kdl target does not carry Eigen.
   Eigen3::Eigen
 )
-target_link_libraries(mj_kdl_wrapper PRIVATE
-  mujoco_simulate_ui
-)
 # DT_RPATH, not RUNPATH: LD_LIBRARY_PATH must not swap the KDL fork for a system liborocos-kdl
 # with the same soname.
 target_link_options(mj_kdl_wrapper PUBLIC "LINKER:--disable-new-dtags")
+set_property(TARGET mj_kdl_wrapper APPEND PROPERTY BUILD_RPATH "${MUJOCO_LIB_DIR}")
 
-# When KDL is built via ExternalProject, its headers and library only exist
-# after that build step. Order it before the wrapper compiles/links.
+# The KDL ExternalProject's headers and library exist only after its build step.
 if(TARGET orocos_kdl_ep)
     add_dependencies(mj_kdl_wrapper orocos_kdl_ep)
 endif()
 
 target_compile_options(mj_kdl_wrapper PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(mj_kdl_wrapper PRIVATE
-  MUJOCO_PLUGIN_DIR="${MJ_KDL_MUJOCO_DIR}/bin/mujoco_plugin"
+  MUJOCO_PLUGIN_DIR="${MJ_KDL_MUJOCO_PLUGIN_DIR}"
 )
 # dladdr() finds a mujoco_plugin directory installed next to the library.
 target_link_libraries(mj_kdl_wrapper PRIVATE ${CMAKE_DL_LIBS})
-if(BUILD_RECORDER AND EGL_LIBRARY)
-    target_link_libraries(mj_kdl_wrapper PRIVATE ${EGL_LIBRARY})
-    target_compile_definitions(mj_kdl_wrapper PRIVATE MJ_KDL_HAS_EGL)
+
+# Read at runtime from the assets directory next to the library that asks: libmujoco_filament for
+# its materials, the viewer library for Studio's fonts.
+set(_MJ_KDL_MUJOCO_ASSETS "${mujoco_release_SOURCE_DIR}/bin/assets")
+file(GLOB _MJ_KDL_STUDIO_FONTS "${_MJ_KDL_MUJOCO_ASSETS}/*.ttf")
+
+if(MJ_KDL_RENDER_ENABLED)
+    add_library(mj_kdl_render SHARED src/render.cpp)
+    add_library(mj_kdl_wrapper::render ALIAS mj_kdl_render)
+    set_target_properties(mj_kdl_render PROPERTIES EXPORT_NAME render)
+    target_link_libraries(mj_kdl_render PUBLIC mj_kdl_wrapper)
+    target_link_libraries(mj_kdl_render PRIVATE
+      $<BUILD_INTERFACE:mj_kdl_mujoco_renderer> ${CMAKE_DL_LIBS})
+    target_link_options(mj_kdl_render PRIVATE "${_MJ_KDL_HIDE_STATIC}")
+    target_compile_options(mj_kdl_render PRIVATE -Wall -Wextra -Wpedantic)
+    set_property(TARGET mj_kdl_render APPEND PROPERTY BUILD_RPATH "${MUJOCO_LIB_DIR}")
 endif()
 
-# Optional ROS component: publishes an already-rendered camera frame as sensor_msgs/Image.
-# AUTO builds it when rclcpp and sensor_msgs are both findable; a ROS-less configure simply
-# leaves the target out, and the core library is unchanged either way.
+if(MJ_KDL_VIEWER_ENABLED)
+    add_library(mj_kdl_viewer SHARED src/viewer.cpp)
+    add_library(mj_kdl_wrapper::viewer ALIAS mj_kdl_viewer)
+    set_target_properties(mj_kdl_viewer PROPERTIES EXPORT_NAME viewer)
+    target_link_libraries(mj_kdl_viewer PUBLIC mj_kdl_wrapper mj_kdl_render)
+    target_link_libraries(mj_kdl_viewer PRIVATE $<BUILD_INTERFACE:mj_kdl_mujoco_studio>)
+    target_link_options(mj_kdl_viewer PRIVATE "${_MJ_KDL_HIDE_STATIC}")
+    target_compile_options(mj_kdl_viewer PRIVATE -Wall -Wextra -Wpedantic)
+    set_property(TARGET mj_kdl_viewer APPEND PROPERTY BUILD_RPATH "${MUJOCO_LIB_DIR}")
+    file(COPY ${_MJ_KDL_STUDIO_FONTS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets")
+endif()
+
 set(MJ_KDL_WITH_ROS "AUTO" CACHE STRING "Build the camera_ros target: AUTO, ON, or OFF")
 set_property(CACHE MJ_KDL_WITH_ROS PROPERTY STRINGS AUTO ON OFF)
 set(MJ_KDL_ROS_ENABLED OFF)
 if(NOT MJ_KDL_WITH_ROS STREQUAL "OFF")
-    if(MJ_KDL_WITH_ROS STREQUAL "AUTO")
-        find_package(rclcpp QUIET)
-        find_package(sensor_msgs QUIET)
-    else()
-        find_package(rclcpp REQUIRED)
-        find_package(sensor_msgs REQUIRED)
-    endif()
-    if(rclcpp_FOUND AND sensor_msgs_FOUND)
-        set(MJ_KDL_ROS_ENABLED ON)
-    endif()
+    set(_mj_kdl_ros_packages rclcpp sensor_msgs image_transport rosgraph_msgs)
+    set(MJ_KDL_ROS_ENABLED ON)
+    foreach(_package IN LISTS _mj_kdl_ros_packages)
+        if(MJ_KDL_WITH_ROS STREQUAL "AUTO")
+            find_package(${_package} QUIET)
+        else()
+            find_package(${_package} REQUIRED)
+        endif()
+        if(NOT ${_package}_FOUND)
+            set(MJ_KDL_ROS_ENABLED OFF)
+        endif()
+    endforeach()
 endif()
 if(MJ_KDL_ROS_ENABLED)
     add_library(mj_kdl_camera_ros SHARED src/camera_ros.cpp)
@@ -369,19 +402,25 @@ if(MJ_KDL_ROS_ENABLED)
     target_link_libraries(mj_kdl_camera_ros PUBLIC
       mj_kdl_wrapper
       rclcpp::rclcpp
+      image_transport::image_transport
       ${sensor_msgs_TARGETS}
+      ${rosgraph_msgs_TARGETS}
     )
+    # image_transport 6 (Kilted and later) takes node interfaces and an rclcpp::QoS, and
+    # deprecates the rclcpp::Node * / rmw_qos_profile_t overload that 5 (Jazzy) only has.
+    if(image_transport_VERSION VERSION_GREATER_EQUAL 6)
+        target_compile_definitions(mj_kdl_camera_ros PRIVATE MJ_KDL_IMAGE_TRANSPORT_QOS)
+    endif()
     target_compile_options(mj_kdl_camera_ros PRIVATE -Wall -Wextra -Wpedantic)
     message(STATUS "ROS    : camera_ros enabled (mj_kdl_wrapper::camera_ros)")
 else()
-    message(STATUS "ROS    : rclcpp/sensor_msgs not found; camera_ros not built")
+    message(STATUS "ROS    : rclcpp/sensor_msgs/image_transport/rosgraph_msgs not found; "
+      "camera_ros not built")
 endif()
 
 option(BUILD_PYTHON_BINDINGS "Build Python bindings" OFF)
 if(BUILD_PYTHON_BINDINGS)
-    # The wheel does not bundle libmujoco; it reuses the shared library shipped
-    # by the pinned `mujoco` pip package, which installs as a sibling top-level
-    # package (site-packages/mujoco). $ORIGIN/../mujoco resolves to it.
+    # The wheel bundles no libmujoco: it loads the sibling mujoco pip package's, at ../mujoco.
     set_target_properties(mj_kdl_wrapper PROPERTIES
       BUILD_RPATH "${MUJOCO_LIB_DIR}"
       INSTALL_RPATH "$ORIGIN;$ORIGIN/../mujoco"
@@ -402,15 +441,9 @@ if(BUILD_PYTHON_BINDINGS)
         find_package(pybind11 CONFIG REQUIRED)
     endif()
 
-    # PyKDL and liborocos-kdl are built and bundled only when this build owns the
-    # KDL (ExternalProject). When KDL is consumed from elsewhere (a shared prefix
-    # or a found package), its PyKDL comes from there too, so we neither build nor
-    # bundle them - the goal is exactly one copy across the workspace/process.
+    # An external KDL brings its own PyKDL: exactly one copy per process.
     if(_MJ_KDL_BUILD_OROCOS_KDL)
-        # Build PyKDL from the same checkout, at build time, against the
-        # ExternalProject-installed Orocos KDL. python_orocos_kdl is a separate CMake
-        # project that find_package()s an installed orocos_kdl, so it must run after
-        # orocos_kdl_ep has installed (enforced via DEPENDS).
+        # python_orocos_kdl find_package()s an installed orocos_kdl, hence DEPENDS orocos_kdl_ep.
         set(_MJ_KDL_PYKDL_INSTALL "${CMAKE_BINARY_DIR}/python_orocos_kdl_install")
         ExternalProject_Add(pykdl_ep
           DEPENDS          orocos_kdl_ep
@@ -424,7 +457,11 @@ if(BUILD_PYTHON_BINDINGS)
             -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
+            -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
             -DCMAKE_PREFIX_PATH=${_MJ_KDL_OROCOS_PREFIX}
+            -DEigen3_DIR=${Eigen3_DIR}
+            # As for orocos_kdl_ep.
+            "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
             -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
             -Dpybind11_DIR=${pybind11_DIR}
             -DPYTHON_SITE_PACKAGES_INSTALL_DIR=.
@@ -434,53 +471,52 @@ if(BUILD_PYTHON_BINDINGS)
             -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--disable-new-dtags
           UPDATE_DISCONNECTED TRUE
         )
-        # Bundle PyKDL (top-level module) and the Orocos KDL shared library from the
-        # ExternalProject install trees. FILES_MATCHING globs at install time, after
-        # both ExternalProject builds have run.
+        # FILES_MATCHING globs at install time, after both ExternalProject builds have run.
         install(DIRECTORY "${_MJ_KDL_PYKDL_INSTALL}/"
           DESTINATION .
           FILES_MATCHING PATTERN "PyKDL*.so"
-        )
-        install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt
-          DESTINATION .
         )
         install(DIRECTORY "${_MJ_KDL_OROCOS_PREFIX}/lib/"
           DESTINATION mj_kdl_wrapper
           FILES_MATCHING PATTERN "liborocos-kdl.so*"
         )
-        install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt
-          DESTINATION mj_kdl_wrapper
-        )
+        # Next to each of the two libraries.
+        foreach(_dir . mj_kdl_wrapper)
+            install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt DESTINATION ${_dir})
+        endforeach()
     endif()
 
     pybind11_add_module(_mj_kdl_wrapper
       python/src/bindings.cpp
     )
     target_link_libraries(_mj_kdl_wrapper PRIVATE mj_kdl_wrapper)
+    # Python views and records through the same C++ viewer and recorder, not a second UI.
+    foreach(_component render viewer)
+        if(TARGET mj_kdl_${_component})
+            string(TOUPPER "${_component}" _component_upper)
+            target_link_libraries(_mj_kdl_wrapper PRIVATE mj_kdl_${_component})
+            target_compile_definitions(_mj_kdl_wrapper PRIVATE
+              MJ_KDL_PYTHON_${_component_upper})
+            set_target_properties(mj_kdl_${_component} PROPERTIES
+              INSTALL_RPATH "$ORIGIN;$ORIGIN/../mujoco")
+            install(TARGETS mj_kdl_${_component} LIBRARY DESTINATION mj_kdl_wrapper)
+        endif()
+    endforeach()
+    if(TARGET mj_kdl_viewer)
+        install(FILES ${_MJ_KDL_STUDIO_FONTS} DESTINATION mj_kdl_wrapper/assets)
+    endif()
     if(TARGET orocos_kdl_ep)
         # bindings.cpp includes KDL headers produced by the ExternalProject.
         add_dependencies(_mj_kdl_wrapper orocos_kdl_ep)
     endif()
     target_compile_features(_mj_kdl_wrapper PRIVATE cxx_std_20)
     target_compile_options(_mj_kdl_wrapper PRIVATE -Wall -Wextra -Wpedantic)
-    target_compile_definitions(_mj_kdl_wrapper PRIVATE
-      MJ_KDL_WRAPPER_VERSION="${PROJECT_VERSION}"
-    )
-    # The extension calls MuJoCo directly, so libmujoco is a direct dependency
-    # of this module too. DT_RUNPATH is not transitive, so it needs its own
-    # entry for the sibling mujoco pip package alongside $ORIGIN.
+    # The module calls MuJoCo directly and DT_RUNPATH is not transitive: it needs ../mujoco too.
     set_target_properties(_mj_kdl_wrapper PROPERTIES
       BUILD_RPATH "$<TARGET_FILE_DIR:mj_kdl_wrapper>"
       INSTALL_RPATH "$ORIGIN;$ORIGIN/../mujoco"
     )
-    install(TARGETS _mj_kdl_wrapper
-      LIBRARY DESTINATION mj_kdl_wrapper
-      RUNTIME DESTINATION mj_kdl_wrapper
-    )
-    install(TARGETS mj_kdl_wrapper
-      LIBRARY DESTINATION mj_kdl_wrapper
-      RUNTIME DESTINATION mj_kdl_wrapper
-    )
+    install(TARGETS _mj_kdl_wrapper mj_kdl_wrapper LIBRARY DESTINATION mj_kdl_wrapper)
     install(FILES
       NOTICE
       THIRD_PARTY_LICENSES.md
@@ -492,33 +528,23 @@ if(BUILD_PYTHON_BINDINGS)
     # Installed, not mapped in by pyproject: a wheel mapping above this package leaks sys.path.
     install(DIRECTORY assets/
       DESTINATION mj_kdl_wrapper/assets
-    )    # libmujoco is intentionally not bundled: the wheel depends on the matching
-    # `mujoco` pip package and links its shared library at runtime via the
-    # $ORIGIN/../mujoco rpath set above. This avoids shipping a second copy.
-    if(EXISTS "${MJ_KDL_MUJOCO_DIR}/bin/mujoco_plugin")
-      install(DIRECTORY "${MJ_KDL_MUJOCO_DIR}/bin/mujoco_plugin"
-        DESTINATION mj_kdl_wrapper
-        FILES_MATCHING PATTERN "*.so"
-      )
-    endif()
+    )
+    # libmujoco and its plugins are not bundled: the mujoco pip package loads them.
 endif()
 
-# Examples (GUI by default; pass --headless to skip the window)
 option(BUILD_EXAMPLES "Build examples" ON)
-if(BUILD_EXAMPLES)
+if(BUILD_EXAMPLES AND MJ_KDL_VIEWER_ENABLED)
     add_subdirectory(src/examples)
+elseif(BUILD_EXAMPLES)
+    message(STATUS "examples: not built, they open the viewer (MJ_KDL_WITH_VIEWER)")
 endif()
 
-# Tests
 option(BUILD_TESTS "Build and register tests with CTest" ON)
 if(BUILD_TESTS)
     enable_testing()
     add_subdirectory(test)
 endif()
 
-# Documentation (Doxygen + local CSS)
-# Build separately:  cmake --build build --target docs
-# Requires:  sudo apt install doxygen
 option(BUILD_DOCS "Generate HTML documentation with Doxygen" OFF)
 if(BUILD_DOCS)
     find_package(Doxygen REQUIRED)
@@ -585,7 +611,6 @@ if(BUILD_DOCS)
     message(STATUS "Doxygen: docs target enabled (run: cmake --build build --target docs)")
 endif()
 
-# Install
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -598,12 +623,7 @@ option(
   "Install the C++ library, headers, and CMake package config"
   ${_MJ_KDL_INSTALL_CPP_PACKAGE_DEFAULT}
 )
-# Make the install self-contained: also install the Orocos KDL fork we built (its
-# library, headers, and CMake package config) into the same prefix, so the
-# installed wrapper loads KDL via $ORIGIN and sibling packages in the prefix can
-# find_package(orocos_kdl). Disable to keep KDL out of a shared prefix (e.g.
-# /usr/local) where it could shadow a distro KDL. Has no effect when consuming an
-# external KDL via MJ_KDL_OROCOS_KDL_INSTALL_DIR (that prefix is already shared).
+# OFF keeps KDL out of a shared prefix (e.g. /usr/local), where it could shadow a distro KDL.
 option(
   MJ_KDL_INSTALL_BUNDLED_KDL
   "Install the built Orocos KDL fork into the prefix so the install is self-contained"
@@ -611,21 +631,37 @@ option(
 )
 
 if(MJ_KDL_INSTALL_CPP_PACKAGE)
-    install(TARGETS mj_kdl_wrapper
+    set(_mj_kdl_libraries mj_kdl_wrapper)
+    foreach(_component mj_kdl_render mj_kdl_viewer mj_kdl_camera_ros)
+        if(TARGET ${_component})
+            list(APPEND _mj_kdl_libraries ${_component})
+        endif()
+    endforeach()
+    install(TARGETS ${_mj_kdl_libraries}
       EXPORT mj_kdl_wrapperTargets
-      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
       LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     )
-    if(TARGET mj_kdl_camera_ros)
-        install(TARGETS mj_kdl_camera_ros
-          EXPORT mj_kdl_wrapperTargets
-          RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-          LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-          ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        )
+    # The prefix carries MuJoCo's libraries, headers, plugins and assets.
+    install(FILES "${_MJ_KDL_MUJOCO_LIB}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(CODE "file(CREATE_LINK libmujoco.so.${MJ_KDL_MUJOCO_VERSION}
+      \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libmujoco.so\" SYMBOLIC)")
+    # Its render and studio headers need libraries the prefix does not have.
+    install(DIRECTORY "${mujoco_release_SOURCE_DIR}/include/mujoco"
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+      FILES_MATCHING PATTERN "*.h"
+      PATTERN "render" EXCLUDE
+      PATTERN "studio" EXCLUDE
+    )
+    install(DIRECTORY "${MJ_KDL_MUJOCO_PLUGIN_DIR}"
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      FILES_MATCHING PATTERN "*.so"
+    )
+    if(MJ_KDL_RENDER_ENABLED)
+        install(FILES "${MUJOCO_LIB_DIR}/libmujoco_filament.so"
+          DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(DIRECTORY "${_MJ_KDL_MUJOCO_ASSETS}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
     endif()
-    # The C++ install ships no assets, so only the licenses of what it compiles in.
+    # The C++ install ships no robot assets, so only the licenses of what it compiles in.
     install(FILES
       LICENSE
       NOTICE
@@ -642,18 +678,21 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
           DESTINATION "${_MJ_KDL_CACHE_ROOT}/assets"
         )
     endif()
-    install(FILES include/mj_kdl_wrapper/mj_kdl_wrapper.hpp
-      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper
-    )
-    if(TARGET mj_kdl_camera_ros)
-        install(FILES include/mj_kdl_wrapper/camera_ros.hpp
-          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper
-        )
+    set(_mj_kdl_headers include/mj_kdl_wrapper/mj_kdl_wrapper.hpp
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mj_kdl_wrapper/version.hpp")
+    foreach(_header render viewer camera_ros)
+        if(TARGET mj_kdl_wrapper::${_header})
+            list(APPEND _mj_kdl_headers include/mj_kdl_wrapper/${_header}.hpp)
+        endif()
+    endforeach()
+    if(TARGET mj_kdl_wrapper::camera_ros)
+        list(APPEND _mj_kdl_headers include/mj_kdl_wrapper/clock_ros.hpp)
     endif()
+    install(FILES ${_mj_kdl_headers} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mj_kdl_wrapper)
 
-    # libmujoco is not bundled: the install loads it from where it was found. KDL is either
-    # bundled ($ORIGIN, below) or loaded from its own prefix.
-    set_property(TARGET mj_kdl_wrapper APPEND PROPERTY INSTALL_RPATH "${MUJOCO_LIB_DIR}")
+    # libmujoco sits next to the libraries; KDL is either bundled ($ORIGIN, below) or loaded
+    # from its own prefix.
+    set_property(TARGET ${_mj_kdl_libraries} APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
     set(_mj_kdl_kdl_dir "")
     if(NOT _MJ_KDL_BUILD_OROCOS_KDL)
         get_target_property(_mj_kdl_kdl_type orocos-kdl TYPE)
@@ -667,26 +706,9 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
           "MJ_KDL_INSTALL_BUNDLED_KDL=OFF: the installed library has no path to the KDL fork; "
           "the loader then takes the first liborocos-kdl it finds, possibly a system one.")
     endif()
-    if(TARGET mj_kdl_camera_ros)
-        set_property(TARGET mj_kdl_camera_ros APPEND PROPERTY
-          INSTALL_RPATH "$ORIGIN;${MUJOCO_LIB_DIR}")
-        if(_mj_kdl_kdl_dir)
-            set_property(TARGET mj_kdl_camera_ros APPEND PROPERTY
-              INSTALL_RPATH "${_mj_kdl_kdl_dir}")
-        endif()
+    if(TARGET mj_kdl_camera_ros AND _mj_kdl_kdl_dir)
+        set_property(TARGET mj_kdl_camera_ros APPEND PROPERTY INSTALL_RPATH "${_mj_kdl_kdl_dir}")
     endif()
-    # Found next to the library at runtime, so a moved install keeps its plugins.
-    if(EXISTS "${MJ_KDL_MUJOCO_DIR}/bin/mujoco_plugin")
-        install(DIRECTORY "${MJ_KDL_MUJOCO_DIR}/bin/mujoco_plugin"
-          DESTINATION ${CMAKE_INSTALL_LIBDIR}
-          FILES_MATCHING PATTERN "*.so"
-        )
-    endif()
-
-    # Self-contained install: bundle the fork we built (lib + headers + its CMake
-    # package config) into this prefix and rpath the wrapper to $ORIGIN so it loads
-    # the co-installed liborocos-kdl. Skipped when consuming an external KDL, which
-    # is already shared from its own prefix.
     set(_MJ_KDL_KDL_IN_PREFIX OFF)
     if(MJ_KDL_INSTALL_BUNDLED_KDL AND _MJ_KDL_BUILD_OROCOS_KDL)
         set(_MJ_KDL_KDL_IN_PREFIX ON)
@@ -697,7 +719,6 @@ if(MJ_KDL_INSTALL_CPP_PACKAGE)
         install(FILES licenses/LGPL-2.1.txt licenses/KDL_SOURCE.txt
           DESTINATION ${CMAKE_INSTALL_DOCDIR}
         )
-        set_property(TARGET mj_kdl_wrapper APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
     endif()
 
     # KDL flags come from the fork's orocos-kdl.pc; an external KDL also needs its rpath here.

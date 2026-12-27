@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import urllib.request
 from pathlib import Path
@@ -25,16 +24,24 @@ def read_supported_version() -> str:
     return match.group("version")
 
 
-def release_sha256(version: str) -> str:
-    url = (
-        "https://github.com/google-deepmind/mujoco/releases/download/"
-        f"{version}/mujoco-{version}-linux-x86_64.tar.gz"
-    )
-    digest = hashlib.sha256()
-    with urllib.request.urlopen(url) as response:
-        for chunk in iter(lambda: response.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def update_checksums(version: str) -> None:
+    """Pin the sha256 of each release archive, from the .sha256 file published beside it."""
+    text = VERSION_FILE.read_text(encoding="utf-8")
+    for arch in ("x86_64", "aarch64"):
+        url = (
+            "https://github.com/google-deepmind/mujoco/releases/download/"
+            f"{version}/mujoco-{version}-linux-{arch}.tar.gz.sha256"
+        )
+        with urllib.request.urlopen(url, timeout=60) as response:
+            digest = response.read().decode("ascii").split()[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise SystemExit(f"No sha256 in {url}")
+        text, count = re.subn(
+            rf'(MJ_KDL_MUJOCO_SHA256_{arch} ")[0-9a-f]{{64}}"', rf'\g<1>{digest}"', text
+        )
+        if count != 1:
+            raise SystemExit(f"Could not find MJ_KDL_MUJOCO_SHA256_{arch} in {VERSION_FILE}")
+    write(VERSION_FILE, text)
 
 
 def write(path: Path, text: str) -> None:
@@ -67,16 +74,8 @@ def main() -> int:
         VERSION_FILE,
         [(f'MJ_KDL_MUJOCO_VERSION "{old_version}"', f'MJ_KDL_MUJOCO_VERSION "{new_version}"')],
     )
-    if new_version != old_version:
-        text = VERSION_FILE.read_text(encoding="utf-8")
-        write(
-            VERSION_FILE,
-            re.sub(
-                r'(MJ_KDL_MUJOCO_SHA256 ")[0-9a-f]*(")',
-                rf"\g<1>{release_sha256(new_version)}\g<2>",
-                text,
-            ),
-        )
+
+    update_checksums(new_version)
 
     common = [
         (old_version, new_version),
@@ -84,10 +83,14 @@ def main() -> int:
         (f"MuJoCo {old_major_minor}", f"MuJoCo {new_major_minor}"),
     ]
     paths = [
+        # The MuJoCo tag whose sources render and the viewer compile.
+        ROOT / "mj_kdl_wrapper.repos",
         ROOT / "README.md",
         ROOT / "CLAUDE.md",
         ROOT / "docs/install/standalone.md",
         ROOT / "docs/install/ros2.md",
+        ROOT / "docs/api/python.md",
+        ROOT / "docs/migration.md",
         ROOT / "pyproject.toml",
     ]
     # Globbed: the hardcoded ci.yml went stale when it was split into five workflows.

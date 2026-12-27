@@ -1,2 +1,5 @@
-# The EGL driver's D-Bus client never frees its connection.
+# A graphics driver's D-Bus client never frees its connection.
 leak:libdbus-1.so
+# SDL leaves libdbus' shared state allocated on quit (SDL_HINT_SHUTDOWN_DBUS_ON_QUIT) and unloads
+# the library, so its frames have no name left to match above.
+leak:SDL_DBus_Init
