@@ -113,9 +113,3 @@ TEST_F(MjcfTrqCtrlTest, TrqMsrReadsQfrcActuator)
         EXPECT_NE(actuator, env_.data->qfrc_bias[dof(s_, i)]);
     }
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

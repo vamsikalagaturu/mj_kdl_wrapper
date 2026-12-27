@@ -175,9 +175,3 @@ TEST_F(InstancesTest, AReferenceThatDoesNotResolveNamesItself)
     ASSERT_FALSE(kind);
     EXPECT_NE(kind.error.find("joint_1"), std::string::npos);
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

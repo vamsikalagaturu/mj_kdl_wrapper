@@ -104,9 +104,3 @@ TEST(Viewer, DISABLED_AWindowFollowsRebuildsWhileTheEnvSteps)
     mj_kdl::cleanup(&viewer);
     fs::remove_all(dir);
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

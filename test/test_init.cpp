@@ -138,26 +138,13 @@ TEST_F(InitTest, ResetOptionsPickTheKeyframeOrTheModelDefault)
     }
 }
 
-TEST_F(InitTest, ResetSyncsCmdPorts)
-{
-    for (int i = 0; i < s.n_joints; ++i) {
-        s.jnt_pos_cmd[i] = 99.0;
-        s.jnt_trq_cmd[i] = 42.0;
-    }
-
-    mj_kdl::reset(&env_);
-
-    for (int i = 0; i < s.n_joints; ++i) {
-        EXPECT_DOUBLE_EQ(s.jnt_pos_cmd[i], qpos(i));
-        EXPECT_DOUBLE_EQ(s.jnt_trq_cmd[i], 0.0);
-    }
-}
-
 TEST_F(InitTest, ResetRestoresEveryPort)
 {
+    ASSERT_FALSE(env_.on_reset) << "the ports are re-seeded without a hook too";
     for (int i = 0; i < s.n_joints; ++i) {
         s.jnt_pos_msr[i]   = 7.0;
         s.jnt_vel_msr[i]   = 7.0;
+        s.jnt_pos_cmd[i]   = 99.0;
         s.jnt_vel_cmd[i]   = 3.0;
         s.jnt_trq_cmd[i]   = 3.0;
         s.jnt_saturated[i] = 1;
@@ -173,24 +160,6 @@ TEST_F(InitTest, ResetRestoresEveryPort)
         EXPECT_EQ(s.jnt_trq_cmd[i], 0.0);
         EXPECT_EQ(s.jnt_saturated[i], 0);
     }
-}
-
-TEST_F(InitTest, ResetInvokesOnResetCallback)
-{
-    int call_count = 0;
-    env_.on_reset  = [&](mj_kdl::ResetContext *) { ++call_count; };
-    mj_kdl::reset(&env_);
-
-    EXPECT_EQ(call_count, 1) << "on_reset was not called by reset()";
-}
-
-TEST_F(InitTest, ResetWithoutAHookStillReseedsTheRobot)
-{
-    ASSERT_FALSE(env_.on_reset);
-    s.jnt_pos_cmd[0]             = 99.0;
-    const mj_kdl::ResetInfo info = mj_kdl::reset(&env_);
-    EXPECT_TRUE(info.used_keyframe);
-    EXPECT_DOUBLE_EQ(s.jnt_pos_cmd[0], qpos(0));
 }
 
 TEST_F(InitTest, EnvResetInvokesHookAndSyncsRobot)
@@ -670,10 +639,4 @@ TEST(SceneObjectShapes, IncompleteShapesFailTheBuild)
     mj_kdl::SceneObject flat = drawn_shape("flat_ellipsoid", mj_kdl::Shape::ELLIPSOID);
     flat.size[2]             = NAN;
     fails_naming(flat);
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

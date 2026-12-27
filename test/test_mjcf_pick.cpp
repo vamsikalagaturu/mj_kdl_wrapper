@@ -114,9 +114,3 @@ TEST_F(MjcfPickTest, CubeLifted)
     mj_kdl::update(&env_);
     EXPECT_GT(cube->pose.p.z(), 0.28) << "cube was not lifted (measured 0.312 m)";
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

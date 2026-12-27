@@ -91,9 +91,3 @@ TEST_F(MjcfPosCtrlTest, ClampCtrlrange)
     }
     EXPECT_EQ(limited, 3) << "Gen3 joints 2, 4 and 6 have a ctrlrange";
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

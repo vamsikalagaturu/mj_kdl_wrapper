@@ -371,9 +371,3 @@ TEST(AttachToFrame, ARobotStandsOnAnObjectsNamedFrame)
     ASSERT_TRUE(mj_kdl::get_body_frame(&env, "base_link", &world_T_base));
     EXPECT_TRUE(KDL::Equal(world_T_base.p, KDL::Vector(2.0, 0.15, 0.2), 1e-9));
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

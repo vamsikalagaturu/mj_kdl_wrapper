@@ -60,9 +60,3 @@ TEST(MjcfVelCtrlTest, ConvergesInVelocityMode)
     EXPECT_LT(max_err, kTol);
     EXPECT_LT(env.data->time, 2.5) << "measured 1.93 s";
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

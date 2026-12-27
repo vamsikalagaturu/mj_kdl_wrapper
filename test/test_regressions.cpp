@@ -375,9 +375,3 @@ TEST(LogLevel, IsASeverityThreshold)
     EXPECT_TRUE(logs(mj_kdl::LogLevel::NONE).empty());
     mj_kdl::set_log_level(level);
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

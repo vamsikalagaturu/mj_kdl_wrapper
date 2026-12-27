@@ -50,10 +50,19 @@ static mj_kdl::SceneObject make_box(const std::string &name, double x)
     return box;
 }
 
+static mj_kdl::SceneSpec stage_scene()
+{
+    mj_kdl::SceneSpec sc;
+    sc.timestep  = 0.001;
+    sc.gravity   = { 0.0, 0.0, -9.81 };
+    sc.use_stage = true;
+    return sc;
+}
+
 class RenderTest : public testing::Test
 {
   protected:
-    mj_kdl::SceneSpec spec_;
+    mj_kdl::SceneSpec spec_ = stage_scene();
     mj_kdl::Env       env_;
     mj_kdl::Robot     robot_;
 
@@ -61,9 +70,6 @@ class RenderTest : public testing::Test
     {
         const std::string gen3 = mj_kdl_examples::find_asset("kinova_gen3/gen3.xml");
         if (gen3.empty()) GTEST_SKIP() << "kinova_gen3/gen3.xml not found";
-        spec_.timestep  = 0.001;
-        spec_.gravity  = {0.0, 0.0, -9.81};
-        spec_.use_stage = true;
         spec_.robots.emplace_back();
         spec_.robots.back().path = gen3;
         ASSERT_TRUE(mj_kdl::init_env(&env_, &spec_));
@@ -73,11 +79,8 @@ class RenderTest : public testing::Test
 
 TEST(Recorder, OutputPathReachesFfmpegVerbatim)
 {
-    mj_kdl::SceneSpec sc;
-    sc.timestep  = 0.001;
-    sc.gravity  = {0.0, 0.0, -9.81};
-    sc.use_stage = true;
-    mj_kdl::Env env;
+    const mj_kdl::SceneSpec sc = stage_scene();
+    mj_kdl::Env             env;
     ASSERT_TRUE(mj_kdl::init_env(&env, &sc));
 
     const fs::path dir = fs::temp_directory_path() / "mj_kdl_rec_test";
@@ -101,11 +104,8 @@ TEST(Recorder, OutputPathReachesFfmpegVerbatim)
 
 TEST(Offscreen, WithoutAVulkanDriverStartingFails)
 {
-    mj_kdl::SceneSpec sc;
-    sc.timestep  = 0.001;
-    sc.gravity   = { 0.0, 0.0, -9.81 };
-    sc.use_stage = true;
-    mj_kdl::Env env;
+    const mj_kdl::SceneSpec sc = stage_scene();
+    mj_kdl::Env             env;
     ASSERT_TRUE(mj_kdl::init_env(&env, &sc));
 
     setenv("VK_DRIVER_FILES", "/nonexistent.json", 1);
@@ -119,11 +119,8 @@ TEST(Offscreen, WithoutAVulkanDriverStartingFails)
 
 TEST(Offscreen, RendersTheSceneIntoABuffer)
 {
-    mj_kdl::SceneSpec sc;
-    sc.timestep  = 0.001;
-    sc.gravity  = {0.0, 0.0, -9.81};
-    sc.use_stage = true;
-    mj_kdl::Env env;
+    const mj_kdl::SceneSpec sc = stage_scene();
+    mj_kdl::Env             env;
     ASSERT_TRUE(mj_kdl::init_env(&env, &sc));
 
     constexpr int         kW = 64, kH = 48;
@@ -261,10 +258,4 @@ TEST_F(RenderTest, ARecorderOutlivesItsEnv)
     mj_kdl::cleanup(&env_);
     EXPECT_TRUE(env_.hooks.empty());
     mj_kdl::cleanup(&vr);
-}
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

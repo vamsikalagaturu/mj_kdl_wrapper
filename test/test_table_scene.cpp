@@ -233,9 +233,3 @@ TEST_F(TableSceneTest, EnvAddRemoveReinitsRobot)
     mj_kdl::update(&env_);
     EXPECT_GT(red->seq, 0u);
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

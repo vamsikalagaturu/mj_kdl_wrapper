@@ -127,9 +127,3 @@ TEST_F(MjcfFtSensorTest, RejectsMissingTorqueSensor)
     );
     EXPECT_TRUE(env_.robots.empty()) << "a robot that failed to init is not registered";
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

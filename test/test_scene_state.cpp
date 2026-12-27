@@ -273,9 +273,3 @@ TEST_F(SceneStateTest, ResetRestoresEverySlot)
     mj_kdl::update(&env_);
     for (int k = 0; k < 6; ++k) EXPECT_EQ(data_->xfrc_applied[6 * push->body_id + k], 0.0);
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

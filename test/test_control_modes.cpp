@@ -567,9 +567,3 @@ TEST_F(AttachedArmModesTest, AnAttachmentWithoutModesGetsNone)
     ASSERT_GE(servo, 0);
     EXPECT_EQ(env.model->actuator_group[servo], 0) << "its own actuators stay ungrouped";
 }
-
-int main(int argc, char *argv[])
-{
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}
