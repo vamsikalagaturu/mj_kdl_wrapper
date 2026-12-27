@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
-import argparse
 import math
 
 import mj_kdl_wrapper as mjk
+from mj_kdl_wrapper.examples.common import HOME, gen3, gui_requested, scene, verdict
 
-HOME_POSE = [0.0, 0.2618, 3.1416, -2.2689, 0.0, 0.9599, 1.5708]
 TARGET_POSE = [0.3, 0.5, 2.9, -2.0, 0.3, 1.2, 1.3]
 MOTION_DURATION = 2.0  # [s]
 HOLD_TIME = 1.0  # [s]
@@ -21,23 +20,14 @@ TIMEOUT = 5.0  # [s]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--gui", action="store_true")
-    args = parser.parse_args()
-
-    spec = mjk.SceneSpec()
-    spec.timestep = 0.001
-    spec.gravity = (0.0, 0.0, -9.81)
-    spec.use_stage = True
-    robot_spec = mjk.RobotSpec()
-    robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")
+    gui = gui_requested()
+    robot_spec = gen3()
     velocity = mjk.CtrlModeSpec()
     velocity.mode = mjk.CtrlMode.VELOCITY
     velocity.kv = VEL_GAIN
     robot_spec.modes = [velocity]
-    spec.robots = [robot_spec]
 
-    env = mjk.Env.build(spec)
+    env = mjk.Env.build(scene([robot_spec]))
     viewer = mjk.Viewer()
     viewer.paused = True
     try:
@@ -45,13 +35,13 @@ def main() -> int:
         state = {"restart": False}
 
         def on_reset(ctx):
-            robot.set_joint_pos(HOME_POSE)
-            robot.jnt_pos_cmd = HOME_POSE
+            robot.set_joint_pos(HOME)
+            robot.jnt_pos_cmd = HOME
             state["restart"] = True
 
         env.on_reset = on_reset
         env.reset()
-        if args.gui:
+        if gui:
             viewer.open(env, "ex_joint_ctrl.py")
 
         motion, t_start = "position", 0.0
@@ -67,7 +57,7 @@ def main() -> int:
             t = env.data.time - t_start
             if motion == "position":
                 alpha = min(1.0, max(0.0, t / MOTION_DURATION))
-                robot.jnt_pos_cmd = [h + alpha * (g - h) for h, g in zip(HOME_POSE, TARGET_POSE)]
+                robot.jnt_pos_cmd = [h + alpha * (g - h) for h, g in zip(HOME, TARGET_POSE)]
                 max_err = max(abs(g - q) for g, q in zip(TARGET_POSE, robot.jnt_pos_msr))
                 if t >= MOTION_DURATION + HOLD_TIME:
                     pos_err = max_err
@@ -75,7 +65,7 @@ def main() -> int:
                     motion, t_start = "velocity", env.data.time
                     continue
             else:
-                errors = [h - q for h, q in zip(HOME_POSE, robot.jnt_pos_msr)]
+                errors = [h - q for h, q in zip(HOME, robot.jnt_pos_msr)]
                 max_err = max(abs(e) for e in errors)
                 robot.jnt_vel_cmd = [max(-MAX_VEL, min(MAX_VEL, KV * e)) for e in errors]
                 if max_err < TOL or t >= TIMEOUT:
@@ -94,11 +84,7 @@ def main() -> int:
     finally:
         viewer.close()
         env.close()
-    if args.gui:
-        return 0
-    ok = pos_ok and vel_ok
-    print(f"{'PASS' if ok else 'FAIL'}: both motions reached their goal")
-    return 0 if ok else 1
+    return 0 if gui else verdict(pos_ok and vel_ok, "both motions reached their goal")
 
 
 if __name__ == "__main__":

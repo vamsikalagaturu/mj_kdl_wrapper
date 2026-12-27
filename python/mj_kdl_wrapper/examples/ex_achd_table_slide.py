@@ -10,15 +10,24 @@ MAX_TOUCHDOWN or the elbow went below MIN_ELBOW_HEIGHT.
 
 from __future__ import annotations
 
-import argparse
 import math
 
 import mujoco
 import numpy as np
 import PyKDL as kdl
-import mj_kdl_wrapper as mjk
 
-HOME = [0.0, 0.2618, 3.1416, -2.2689, 0.0, 0.9599, 1.5708]
+import mj_kdl_wrapper as mjk
+from mj_kdl_wrapper.examples.common import (
+    HOME,
+    gen3,
+    gui_requested,
+    jnt,
+    scene,
+    solve_near_seed,
+    table,
+    verdict,
+)
+
 # [m] TCP start in the base frame, flange down; the base stands on the table, so z is its height.
 START_TCP = (0.40, 0.0, 0.12)
 TABLE_Z = 0.447
@@ -43,62 +52,10 @@ APPROACH, PRESS, SLIDE = "approach", "press", "slide"
 
 
 def build_env() -> tuple[mjk.Env, mjk.Robot]:
-    table = mjk.SceneObject()
-    table.name = "table"
-    table.mjcf_path = str(mjk.ASSETS_DIR / "table.xml")
-    table.pos = [0.0, 0.0, TABLE_Z]
-    table.fixed = True
-    spec = mjk.SceneSpec()
-    spec.timestep = 0.001
-    spec.gravity = (0.0, 0.0, -9.81)
-    spec.use_stage = True
-    spec.objects = [table]
-    robot_spec = mjk.RobotSpec()
-    robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")
-    robot_spec.pos = [0.0, 0.0, TABLE_Z]
-    spec.robots = [robot_spec]
-    env = mjk.Env.build(spec)
+    env = mjk.Env.build(scene([gen3(TABLE_Z)], [table(TABLE_Z)]))
     tool = mjk.ToolFrameSpec()
     tool.tcp_site = TCP_SITE
-    robot = env.create_robot("base_link", "bracelet_link", tool=tool)
-    return env, robot
-
-
-def jnt(values) -> kdl.JntArray:
-    out = kdl.JntArray(len(values))
-    for i, v in enumerate(values):
-        out[i] = v
-    return out
-
-
-def solve_near_seed(chain, limits, seed: list[float], target: kdl.Frame) -> list[float]:
-    """Damped-least-squares IK stepped from seed, so the answer stays on the seed's branch."""
-    fk = kdl.ChainFkSolverPos_recursive(chain)
-    ik = kdl.ChainIkSolverVel_wdls(chain, 1e-5, 150)
-    ik.setLambda(0.05)
-    q = jnt(seed)
-    dq = kdl.JntArray(q.rows())
-    for _ in range(300):
-        current = kdl.Frame()
-        fk.JntToCart(q, current)
-        dx = kdl.diff(current, target)
-        if dx.vel.Norm() <= 2e-3 and dx.rot.Norm() <= 2e-2:
-            return [q[i] for i in range(q.rows())]
-        if dx.vel.Norm() > 0.05:
-            dx.vel = dx.vel * (0.05 / dx.vel.Norm())
-        if dx.rot.Norm() > 0.20:
-            dx.rot = dx.rot * (0.20 / dx.rot.Norm())
-        if ik.CartToJnt(q, dx, dq) < 0:
-            raise RuntimeError("PyKDL IK velocity step failed")
-        # joint_limits are +-inf for an unlimited joint, so the clamp leaves it alone.
-        for i in range(q.rows()):
-            q[i] = min(limits[i][1], max(limits[i][0], q[i] + dq[i]))
-    current = kdl.Frame()
-    fk.JntToCart(q, current)
-    dx = kdl.diff(current, target)
-    if dx.vel.Norm() > 2e-3 or dx.rot.Norm() > 2e-2:
-        raise RuntimeError("PyKDL IK did not converge")
-    return [q[i] for i in range(q.rows())]
+    return env, env.create_robot("base_link", "bracelet_link", tool=tool)
 
 
 def clamp_abs(value: float, limit: float) -> float:
@@ -265,10 +222,7 @@ class Slide:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--gui", action="store_true")
-    args = parser.parse_args()
-
+    gui = gui_requested()
     env, robot = build_env()
     viewer = mjk.Viewer()
     viewer.paused = True
@@ -287,7 +241,7 @@ def main() -> int:
         robot.set_control_mode(mjk.CtrlMode.TORQUE)
         slide = Slide(env, robot)
 
-        if args.gui:
+        if gui:
             # The UI's reset button runs env's reset, on_reset included.
             viewer.open(env, "ex_achd_table_slide.py")
         restarted[0] = False
@@ -326,8 +280,6 @@ def main() -> int:
     finally:
         viewer.close()
         env.close()
-    if args.gui:
-        return 0
     ok = (
         slide.finished()
         and contact >= CONTACT_HELD
@@ -335,8 +287,7 @@ def main() -> int:
         and slide.elbow_min >= MIN_ELBOW_HEIGHT
     )
     goal = "the TCP touched down gently and held the table during the slide"
-    print(f"{'PASS' if ok else 'FAIL'}: {goal}")
-    return 0 if ok else 1
+    return 0 if gui else verdict(ok, goal)
 
 
 if __name__ == "__main__":

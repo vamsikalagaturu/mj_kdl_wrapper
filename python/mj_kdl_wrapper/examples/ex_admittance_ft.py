@@ -7,14 +7,24 @@ same sequence runs once, the mouse (ctrl + right-drag) pushing the tool after th
 
 from __future__ import annotations
 
-import argparse
 import math
 
 import PyKDL as kdl
-import mj_kdl_wrapper as mjk
 
-HOME = [0.0, 0.2618, 3.1416, -2.2689, 0.0, 0.9599, 1.5708]
-TABLE_Z = 0.70
+import mj_kdl_wrapper as mjk
+from mj_kdl_wrapper.examples.common import (
+    GRIPPER_CLOSED,
+    HOME,
+    SURFACE_Z,
+    gen3,
+    gripper,
+    gripper_tool,
+    gui_requested,
+    jnt,
+    scene,
+    table,
+    verdict,
+)
 
 # Inner loop: Cartesian PD gains [1/s^2], [1/s] and acceleration limits.
 KP_LIN, KD_LIN = 2500.0, 100.0
@@ -30,7 +40,6 @@ MAX_VEL = 0.25        # [m/s]
 TOOL_BODY = "g_base"  # rigid gripper base; where the headless self-check pushes
 GRIPPER_ACTUATOR = "g_fingers_actuator"
 FT_SITE = "wrist_ft_site"
-GRIPPER_CLOSED = 0.82  # [rad] driver joint, the bundled 2F-85's ctrlrange is 0..0.82
 SETTLE_STEPS = 600  # ~0.6 s at dt=0.001 to close the gripper before taring
 HANDOFF_TARE_TIME = 1.0  # [s] lets scripted-motion transients settle before hand-guiding
 GUIDE_TIME = 4.7  # [s] as long as the self-check's push phases
@@ -42,13 +51,6 @@ TEACH_TIME = 16.0
 TEACH_RADIUS = 0.04
 TEACH_RISE = 0.10
 TEACH_TURNS = 5.0
-
-
-def jnt(values: list[float]) -> kdl.JntArray:
-    out = kdl.JntArray(len(values))
-    for i, value in enumerate(values):
-        out[i] = value
-    return out
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -86,46 +88,15 @@ def ft_attachment() -> mjk.AttachmentSpec:
     return spec
 
 
-def gripper_attachment() -> mjk.AttachmentSpec:
-    spec = mjk.AttachmentSpec()
-    spec.mjcf_path = str(mjk.ASSETS_DIR / "robotiq_2f85/2f85.xml")
-    spec.attach_to = mjk.AttachTarget(mjk.AttachKind.Site, "wrist_ft_site")
-    spec.prefix = "g_"
-    return spec
-
-
-def table_object() -> mjk.SceneObject:
-    table = mjk.SceneObject()
-    table.name = "table"
-    table.mjcf_path = str(mjk.ASSETS_DIR / "table.xml")
-    table.pos = [0.0, 0.0, TABLE_Z]
-    table.fixed = True
-    return table
-
-
 def build_env() -> tuple[mjk.Env, mjk.Robot]:
-    table = table_object()
-    spec = mjk.SceneSpec()
-    spec.timestep = 0.001
-    spec.gravity = (0.0, 0.0, -9.81)
-    spec.use_stage = True
-    spec.objects = [table]
-
-    robot_spec = mjk.RobotSpec()
-    robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")
+    robot_spec = gen3(attachments=[ft_attachment(), gripper(FT_SITE)])
     robot_spec.attach_to = mjk.AttachTarget(mjk.AttachKind.Site, "table_top")
-    robot_spec.attachments = [ft_attachment(), gripper_attachment()]
-    spec.robots = [robot_spec]
-
-    env = mjk.Env.build(spec)
+    env = mjk.Env.build(scene([robot_spec], [table()]))
 
     ft = mjk.ForceTorqueSensorSpec()
     ft.name = "wrist_ft"
     ft.frame_site = FT_SITE
-
-    tool = mjk.ToolFrameSpec()
-    tool.tool_body = "g_base_mount"
-    tool.tcp_site = "g_pinch"
+    tool = gripper_tool()
     tool.ft_sensors = [ft]
 
     robot = env.create_robot("base_link", "bracelet_link", tool=tool)
@@ -251,7 +222,7 @@ def run_gui(env: mjk.Env, robot: mjk.Robot, nominal: kdl.Frame, state: dict) -> 
     """The same sequence with the viewer; after the helix the mouse pushes the tool."""
     viewer = mjk.Viewer()
     viewer.paused = True
-    viewer.set_free_camera(1.55, 145.0, -24.0, (0.05, 0.0, TABLE_Z + 0.35))
+    viewer.set_free_camera(1.55, 145.0, -24.0, (0.05, 0.0, SURFACE_Z + 0.35))
     viewer.open(env, "ex_admittance_ft.py")
     start = env.data.time
     handoff_tared = False
@@ -303,7 +274,7 @@ def run_gui(env: mjk.Env, robot: mjk.Robot, nominal: kdl.Frame, state: dict) -> 
 
 
 def elbow_height(env: mjk.Env) -> float:
-    return env.body_frame(ELBOW_BODY).p.z() - TABLE_Z
+    return env.body_frame(ELBOW_BODY).p.z() - SURFACE_Z
 
 
 def run_selfcheck(env: mjk.Env, robot: mjk.Robot, nominal: kdl.Frame, state: dict) -> dict:
@@ -399,10 +370,7 @@ def run_selfcheck(env: mjk.Env, robot: mjk.Robot, nominal: kdl.Frame, state: dic
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--gui", action="store_true")
-    args = parser.parse_args()
-
+    gui = gui_requested()
     env, robot = build_env()
     try:
         chain = robot.kdl_chain()
@@ -437,7 +405,7 @@ def main() -> int:
 
         bias = state['bias']
         print(f"FT bias: [{bias[0]:.3f}, {bias[1]:.3f}, {bias[2]:.3f}] N")
-        if args.gui:
+        if gui:
             run_gui(env, robot, nominal, state)
             print(
                 "final offset: "
@@ -468,8 +436,7 @@ def main() -> int:
                 and m["elbow_min"] >= MIN_ELBOW_HEIGHT
             )
             goal = "the admittance responded to the helix and the FT push and held on release"
-            print(f"{'PASS' if ok else 'FAIL'}: {goal}")
-            return 0 if ok else 1
+            return verdict(ok, goal)
     finally:
         env.close()
     return 0

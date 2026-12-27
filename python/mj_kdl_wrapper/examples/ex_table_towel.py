@@ -9,20 +9,30 @@ so the implicit cloth solve iterates every step. 1 ms runs at about 0.8x real ti
 
 from __future__ import annotations
 
-import argparse
-from dataclasses import dataclass
-
 import numpy as np
 import PyKDL as kdl
 
 import mj_kdl_wrapper as mjk
-from mj_kdl_wrapper.examples.ex_table_pick_place import solve_near_seed
+from mj_kdl_wrapper.examples.common import (
+    GRIPPER_CLOSED,
+    HOME,
+    SURFACE_Z,
+    Phase,
+    ResetRequested,
+    gen3,
+    gravity,
+    gripper,
+    gripper_tool,
+    gui_requested,
+    jnt,
+    rnea_torque,
+    scene,
+    solve_near_seed,
+    table,
+    until_not_reset,
+    verdict,
+)
 
-HOME = [0.0, 0.2618, 3.1416, -2.2689, 0.0, 0.9599, 1.5708]
-SURFACE_Z = 0.70
-KP = [100.0, 200.0, 100.0, 200.0, 100.0, 200.0, 100.0]
-KD = [20.0, 28.0, 20.0, 28.0, 20.0, 28.0, 20.0]
-GRIPPER_CLOSED = 0.82  # [rad] top of the 2F-85's ctrlrange
 TOWEL_LENGTH = 0.30  # [m] the towel hangs this far below the TCP
 ON_TABLE = 0.06  # [m] of towel lying on the table while dragged
 DRAG_Y = 0.25  # [m] left and right of the start
@@ -31,61 +41,19 @@ MIN_ON_TABLE = 9  # towel vertices on the table while dragged
 MIN_CLEARANCE = 0.02  # [m] lowest vertex above the table at the end
 
 
-@dataclass
-class Phase:
-    name: str
-    target: list[float]
-    duration: float
-    timeout: float
-    settle_tol: float
-    gripper: float
-
-
-class ResetRequested(Exception):
-    pass
-
-
-def jnt(values) -> kdl.JntArray:
-    q = kdl.JntArray(len(values))
-    for i, value in enumerate(values):
-        q[i] = value
-    return q
-
-
 def build_env() -> tuple[mjk.Env, mjk.Robot]:
-    spec = mjk.SceneSpec()
-    spec.timestep = 0.002  # see the module docstring
-    spec.gravity = (0.0, 0.0, -9.81)
-    spec.use_stage = True
-    spec.integrator = mjk.Integrator.Discrete
-    spec.solver = mjk.Solver.Newton
-    table = mjk.SceneObject()
-    table.name = "table"
-    table.mjcf_path = str(mjk.ASSETS_DIR / "table.xml")
-    table.pos = [0.0, 0.0, SURFACE_Z]
-    table.fixed = True
-    spec.objects = [table]
-
-    gripper = mjk.AttachmentSpec()
-    gripper.mjcf_path = str(mjk.ASSETS_DIR / "robotiq_2f85/2f85.xml")
-    gripper.attach_to = mjk.AttachTarget(mjk.AttachKind.Site, "pinch_site")
-    gripper.prefix = "g_"
     towel = mjk.AttachmentSpec()
     towel.mjcf_path = str(mjk.ASSETS_DIR / "towel.xml")
     towel.attach_to = mjk.AttachTarget(mjk.AttachKind.Body, "g_base")
     towel.prefix = "towel_"
-    robot_spec = mjk.RobotSpec()
-    robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")
-    robot_spec.pos = [0.0, 0.0, SURFACE_Z]
-    robot_spec.attachments = [gripper, towel]
-    spec.robots = [robot_spec]
+    spec = scene([gen3(SURFACE_Z, [gripper(), towel])], [table()])
+    spec.timestep = 0.002  # see the module docstring
+    spec.integrator = mjk.Integrator.Discrete
+    spec.solver = mjk.Solver.Newton
 
     env = mjk.Env.build(spec)
     env.model.opt.tolerance = 1e-6  # MuJoCo's modeling guide, for cloth under discrete + Newton
-    tool = mjk.ToolFrameSpec()
-    tool.tool_body = "g_base_mount"
-    tool.tcp_site = "g_pinch"
-    return env, env.create_robot("base_link", "bracelet_link", tool=tool)
+    return env, env.create_robot("base_link", "bracelet_link", tool=gripper_tool())
 
 
 def phases(robot: mjk.Robot) -> list[Phase]:
@@ -110,19 +78,6 @@ def phases(robot: mjk.Robot) -> list[Phase]:
         Phase("UP", up, 2.0, 3.0, 0.03, closed),
         Phase("HOLD", up, 1.0, 1.0, -1.0, closed),
     ]
-
-
-def rnea_torque(robot, rnea, n_segments, q_des) -> list[float]:
-    n = robot.n_joints
-    q, qd = robot.jnt_pos_msr, robot.jnt_vel_msr
-    qdd = kdl.JntArray(n)
-    for i in range(n):
-        qdd[i] = KP[i] * (q_des[i] - q[i]) - KD[i] * qd[i]
-    tau = kdl.JntArray(n)
-    wrenches = [kdl.Wrench.Zero() for _ in range(n_segments)]
-    if rnea.CartToJnt(jnt(q), jnt(qd), qdd, wrenches, tau) < 0:
-        raise RuntimeError("PyKDL RNEA failed")
-    return [tau[i] for i in range(n)]
 
 
 def towel_heights(env) -> np.ndarray:
@@ -159,10 +114,7 @@ def run_phase(env, robot, fingers, solver, phase: Phase, state: dict) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--gui", action="store_true")
-    args = parser.parse_args()
-
+    gui = gui_requested()
     env, robot = build_env()
     viewer = mjk.Viewer()
     viewer.paused = True
@@ -179,26 +131,20 @@ def main() -> int:
         def on_reset(ctx):
             robot.set_joint_pos(HOME)
             fingers.ctrl[0] = 0.0
-            g = kdl.JntArray(len(HOME))
-            dyn.JntToGravity(jnt(HOME), g)
-            robot.jnt_trq_cmd = [g[i] for i in range(g.rows())]
+            robot.jnt_trq_cmd = gravity(dyn, HOME)
             state["on_table_max"] = 0
             state["reset"] = True
 
         env.on_reset = on_reset
         env.reset()
         state["reset"] = False
-        if args.gui:
+        if gui:
             viewer.open(env, "ex_table_towel.py")
         state["viewer"] = viewer
 
-        completed = False
-        while not completed:
-            try:
-                completed = all(run_phase(env, robot, fingers, solver, p, state) for p in plan)
-                break
-            except ResetRequested:
-                continue
+        completed = until_not_reset(
+            lambda: all(run_phase(env, robot, fingers, solver, p, state) for p in plan)
+        )
         env.update()
 
         heights = towel_heights(env)
@@ -216,11 +162,8 @@ def main() -> int:
     finally:
         viewer.close()
         env.close()
-    if args.gui:
-        return 0
     ok = completed and finite and state["on_table_max"] >= MIN_ON_TABLE and lowest >= MIN_CLEARANCE
-    print(f"{'PASS' if ok else 'FAIL'}: the towel was dragged on the table and lifted clear")
-    return 0 if ok else 1
+    return 0 if gui else verdict(ok, "the towel was dragged on the table and lifted clear")
 
 
 if __name__ == "__main__":

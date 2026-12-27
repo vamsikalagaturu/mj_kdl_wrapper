@@ -3,20 +3,33 @@
 
 from __future__ import annotations
 
-import argparse
 import math
 
 import PyKDL as kdl
 
 import mj_kdl_wrapper as mjk
+from mj_kdl_wrapper.examples.common import (
+    CUBE_HS,
+    GRIPPER_CLOSED,
+    HOME,
+    PICK,
+    PLACE,
+    SURFACE_Z,
+    ResetRequested,
+    cube,
+    gen3,
+    gravity,
+    gripper,
+    gripper_tool,
+    gui_requested,
+    jnt,
+    scene,
+    table,
+    until_not_reset,
+    verdict,
+)
 
-HOME = [0.0, 0.2618, 3.1416, -2.2689, 0.0, 0.9599, 1.5708]
-SURFACE_Z = 0.70
-CUBE_HS = 0.02
-PICK = (0.40, 0.00)
-PLACE = (0.40, 0.24)
 CUBE_START = [PICK[0], PICK[1], SURFACE_Z + CUBE_HS]
-GRIPPER_CLOSED = 0.82  # [rad] top of the 2F-85's ctrlrange (its driver joint stops at 0.8)
 MAX_PLACE_ERR = 0.005  # [m] in the table plane
 MAX_ELBOW_DROP = 0.10  # [m] below the support reference
 
@@ -31,52 +44,10 @@ SUPPORT_LINK = "half_arm_2_link"
 SUPPORT_KP, SUPPORT_KD, SUPPORT_F_MAX, SUPPORT_LIFT = 800.0, 80.0, 45.0, 0.06
 
 
-class ResetRequested(Exception):
-    """Raised after a simulate UI reset, to restart the sequence."""
-
-
 def build_env() -> tuple[mjk.Env, mjk.Robot]:
-    table = mjk.SceneObject()
-    table.name = "table"
-    table.mjcf_path = str(mjk.ASSETS_DIR / "table.xml")
-    table.pos = [0.0, 0.0, SURFACE_Z]
-    table.fixed = True
-    cube = mjk.SceneObject()
-    cube.name = "cube"
-    cube.shape = mjk.Shape.BOX
-    cube.size = [CUBE_HS, CUBE_HS, CUBE_HS]
-    cube.pos = CUBE_START[:]
-    cube.rgba = [0.1, 0.35, 1.0, 1.0]
-    cube.mass = 0.1
-    cube.condim = mjk.Condim.Torsional
-    cube.friction = [0.8, 0.02, 0.001]
-    gripper = mjk.AttachmentSpec()
-    gripper.mjcf_path = str(mjk.ASSETS_DIR / "robotiq_2f85/2f85.xml")
-    gripper.attach_to = mjk.AttachTarget(mjk.AttachKind.Site, "pinch_site")
-    gripper.prefix = "g_"
-    robot_spec = mjk.RobotSpec()
-    robot_spec.path = str(mjk.ASSETS_DIR / "kinova_gen3/gen3.xml")
-    robot_spec.pos = [0.0, 0.0, SURFACE_Z]
-    robot_spec.attachments = [gripper]
-
-    spec = mjk.SceneSpec()
-    spec.timestep = 0.001
-    spec.gravity = (0.0, 0.0, -9.81)
-    spec.use_stage = True
-    spec.objects = [table, cube]
-    spec.robots = [robot_spec]
+    spec = scene([gen3(SURFACE_Z, [gripper()])], [table(), cube("cube", CUBE_START)])
     env = mjk.Env.build(spec)
-    tool = mjk.ToolFrameSpec()
-    tool.tool_body = "g_base_mount"
-    tool.tcp_site = "g_pinch"
-    return env, env.create_robot("base_link", "bracelet_link", tool=tool)
-
-
-def jnt(values) -> kdl.JntArray:
-    out = kdl.JntArray(len(values))
-    for i, v in enumerate(values):
-        out[i] = v
-    return out
+    return env, env.create_robot("base_link", "bracelet_link", tool=gripper_tool())
 
 
 def clamp_abs(value: float, limit: float) -> float:
@@ -241,19 +212,16 @@ def build_phases(robot: mjk.Robot, home_tcp: kdl.Frame) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--gui", action="store_true")
-    args = parser.parse_args()
-
+    gui = gui_requested()
     env, robot = build_env()
     viewer = mjk.Viewer()
     viewer.paused = True
     try:
         robot.set_control_mode(mjk.CtrlMode.TORQUE)
         fingers = env.data.actuator("g_fingers_actuator")
-        gravity = kdl.Vector(*env.spec.gravity)
-        ctrl = Achd(robot, gravity, env.model.opt.timestep)
-        dyn = kdl.ChainDynParam(ctrl.chain, gravity)
+        gravity_vec = kdl.Vector(*env.spec.gravity)
+        ctrl = Achd(robot, gravity_vec, env.model.opt.timestep)
+        dyn = kdl.ChainDynParam(ctrl.chain, gravity_vec)
         home_tcp = kdl.Frame()
         ctrl.fk.JntToCart(jnt(HOME), home_tcp)
         phases = build_phases(robot, home_tcp)
@@ -263,34 +231,29 @@ def main() -> int:
             robot.set_joint_pos(HOME)
             env.set_body_pose("cube", CUBE_START)
             fingers.ctrl[0] = 0.0
-            g = kdl.JntArray(robot.n_joints)
-            dyn.JntToGravity(jnt(HOME), g)
-            robot.jnt_trq_cmd = [g[i] for i in range(robot.n_joints)]
+            robot.jnt_trq_cmd = gravity(dyn, HOME)
             state["reset"] = True
 
         env.on_reset = on_reset
         env.reset()
-        if args.gui:
+        if gui:
             viewer.open(env, "ex_achd_pick_place.py")
         state["viewer"] = viewer
 
-        completed = False
-        while not completed:
+        def sequence() -> bool:
             state.update(
                 reset=False, support={"valid": False, "z_ref": 0.0, "prev_z": 0.0, "drop": 0.0}
             )
-            try:
-                completed = all(run_phase(env, ctrl, fingers, p, state) for p in phases)
-                break
-            except ResetRequested:
-                continue
+            return all(run_phase(env, ctrl, fingers, p, state) for p in phases)
+
+        completed = until_not_reset(sequence)
         env.update()
 
-        cube = env.body_frame("cube").p
-        place_err = math.hypot(cube.x() - PLACE[0], cube.y() - PLACE[1])
-        on_table = abs(cube.z() - (SURFACE_Z + CUBE_HS)) < 0.002
+        p = env.body_frame("cube").p
+        place_err = math.hypot(p.x() - PLACE[0], p.y() - PLACE[1])
+        on_table = abs(p.z() - (SURFACE_Z + CUBE_HS)) < 0.002
         print(
-            f"cube final position: [{cube.x():.4f}, {cube.y():.4f}, {cube.z():.4f}] "
+            f"cube final position: [{p.x():.4f}, {p.y():.4f}, {p.z():.4f}] "
             f"place error {place_err * 1000:.4f} mm (limit {MAX_PLACE_ERR * 1000} mm)"
             + ("" if on_table else ", not on the table")
         )
@@ -299,11 +262,8 @@ def main() -> int:
     finally:
         viewer.close()
         env.close()
-    if args.gui:
-        return 0
     ok = completed and on_table and place_err <= MAX_PLACE_ERR and drop <= MAX_ELBOW_DROP
-    print(f"{'PASS' if ok else 'FAIL'}: the cube was placed with the elbow held up")
-    return 0 if ok else 1
+    return 0 if gui else verdict(ok, "the cube was placed with the elbow held up")
 
 
 if __name__ == "__main__":
